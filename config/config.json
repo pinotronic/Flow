@@ -1,0 +1,12 @@
+{
+  "aiProvider": "ollama",
+  "ollamaUrl": "http://localhost:11434",
+  "ollamaModel": "qwen2.5:4b",
+  "openaiModel": "gpt-4o",
+  "openaiApiKey": "",
+  "maxFileSize": 200000,
+  "languages": ["js", "ts", "py", "rs", "php"],
+  "ignoreDirs": ["node_modules", ".git", "dist", "build", "target", "__pycache__", ".next"],
+  "cacheEnabled": true,
+  "maxNodesPerFunction": 50
+}
