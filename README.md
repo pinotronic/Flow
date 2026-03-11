@@ -84,6 +84,17 @@ Se anadieron mejoras para proyectos PHP antiguos:
   - historial local (`.codeviz-history`)
   - rollback con `POST /rollback`
 
+### Fase 1: Sugerencias IA por Nodo
+
+- Endpoint backend: `POST /api/ai/suggest`
+- Desde el editor lateral puedes solicitar sugerencias para el nodo/linea seleccionada.
+- Cada sugerencia permite:
+  - `Vista previa`: genera diff con `dryRun` antes de aplicar.
+  - `Aplicar` directo (opcional): aplica la sugerencia sin modal de diff, manteniendo validacion previa al guardado.
+  - `Descartar`: elimina la sugerencia del panel.
+- Las sugerencias se ordenan automaticamente por prioridad (impacto/riesgo).
+- La aplicacion final del cambio reutiliza el flujo seguro de validacion antes de guardar.
+
 ## Validacion Antes de Guardar
 
 El flujo de guardado sigue este orden:

@@ -49,9 +49,29 @@ function getExtensionsForFile(file) {
   return [];
 }
 
+function riskWeight(risk) {
+  const r = String(risk || '').toLowerCase();
+  if (r === 'low') return 3;
+  if (r === 'medium') return 2;
+  return 1;
+}
+
+function impactWeight(impact) {
+  const txt = String(impact || '').toLowerCase();
+  if (txt.includes('alto') || txt.includes('high')) return 3;
+  if (txt.includes('bajo') || txt.includes('low')) return 1;
+  return 2;
+}
+
+function suggestionScore(suggestion) {
+  return impactWeight(suggestion?.estimatedImpact) * 10 + riskWeight(suggestion?.risk);
+}
+
 export default function CodeViewer({
   file,
   line,
+  nodeType,
+  nodeLabel,
   projectRoot,
   graphSnapshot,
   structuralChanges,
@@ -90,6 +110,13 @@ export default function CodeViewer({
   const [previewCode, setPreviewCode] = useState('');
   const [previewDiff, setPreviewDiff] = useState('');
   const [previewWarnings, setPreviewWarnings] = useState([]);
+  const [previewMode, setPreviewMode] = useState('structural');
+  const [pendingSuggestionInstruction, setPendingSuggestionInstruction] = useState('');
+  const [suggestions, setSuggestions] = useState([]);
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [suggestionError, setSuggestionError] = useState('');
+  const [activeSuggestionId, setActiveSuggestionId] = useState('');
+  const [applySuggestionDirect, setApplySuggestionDirect] = useState(false);
   const editorViewRef = useRef(null);
   const flashTimerRef = useRef(null);
 
@@ -99,6 +126,9 @@ export default function CodeViewer({
     ...getExtensionsForFile(file),
     flashLineField
   ], [file]);
+  const rankedSuggestions = useMemo(() => {
+    return [...suggestions].sort((a, b) => suggestionScore(b) - suggestionScore(a));
+  }, [suggestions]);
 
   useEffect(() => {
     if (!file) return;
@@ -117,6 +147,12 @@ export default function CodeViewer({
       .catch(e => setError(e.message))
       .finally(() => setLoading(false));
   }, [file, projectRoot]);
+
+  useEffect(() => {
+    setSuggestions([]);
+    setSuggestionError('');
+    setActiveSuggestionId('');
+  }, [file, line]);
 
   useEffect(() => {
     const view = editorViewRef.current;
@@ -152,6 +188,131 @@ export default function CodeViewer({
       clearTimeout(flashTimerRef.current);
     }
   }, []);
+
+  const loadSuggestions = async () => {
+    if (!file || !projectRoot) return;
+
+    setSuggestionsLoading(true);
+    setSuggestionError('');
+
+    try {
+      const res = await fetch('/api/ai/suggest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectRoot,
+          filePath: file,
+          content,
+          line,
+          nodeType,
+          nodeLabel
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'No se pudieron generar sugerencias');
+      }
+
+      setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
+    } catch (e) {
+      setSuggestionError(e.message || 'Error al solicitar sugerencias');
+    } finally {
+      setSuggestionsLoading(false);
+    }
+  };
+
+  const handlePreviewSuggestion = async (suggestion) => {
+    if (!suggestion?.instruction || !file || !projectRoot) return;
+
+    setSaving(true);
+    setError(null);
+    setActiveSuggestionId(suggestion.id || '');
+
+    try {
+      const previewRes = await fetch('/api/update-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectRoot,
+          filePath: file,
+          graph: graphSnapshot,
+          dryRun: true,
+          originalCode: originalContent,
+          updatedCode: content,
+          changeInstructions: suggestion.instruction,
+          useAIRefiner: true
+        })
+      });
+
+      const previewData = await previewRes.json();
+      if (!previewRes.ok || !previewData.success) {
+        throw new Error(previewData.error || 'No se pudo generar la vista previa');
+      }
+
+      setPreviewCode(previewData.code || '');
+      setPreviewDiff(previewData.diff || '');
+      setPreviewWarnings(Array.isArray(previewData.warnings) ? previewData.warnings : []);
+      setPendingSuggestionInstruction(suggestion.instruction);
+      setPreviewMode('suggestion');
+      setPreviewOpen(true);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+      setActiveSuggestionId('');
+    }
+  };
+
+  const handleApplySuggestionDirect = async (suggestion) => {
+    if (!suggestion?.instruction || !file || !projectRoot) return;
+
+    setSaving(true);
+    setError(null);
+    setActiveSuggestionId(suggestion.id || '');
+    onValidationErrors && onValidationErrors([]);
+
+    try {
+      const res = await fetch('/api/update-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectRoot,
+          filePath: file,
+          graph: graphSnapshot,
+          originalCode: originalContent,
+          updatedCode: content,
+          changeInstructions: suggestion.instruction,
+          useAIRefiner: true,
+          autoCommit
+        })
+      });
+
+      const data = await res.json();
+      if (res.status === 422) {
+        onValidationErrors && onValidationErrors(data.validation?.errors || []);
+        onValidationState && onValidationState(
+          buildValidationOutput(data.validation, data.error || 'Validation failed')
+        );
+        throw new Error(data.error || 'Validation failed');
+      }
+      if (!res.ok || !data.success) throw new Error(data.error || 'No se pudo aplicar la sugerencia');
+
+      setContent(data.code);
+      setOriginalContent(data.code);
+      onGraphUpdated && onGraphUpdated(data.graph, data.sourceMap);
+      onValidationState && onValidationState(
+        buildValidationOutput({ ...(data.validation || {}), ok: true }, 'Validacion exitosa.')
+      );
+      setSyncStatus('saved');
+      setSuggestions(prev => prev.filter(x => x.id !== suggestion.id));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+      setActiveSuggestionId('');
+    }
+  };
 
   useEffect(() => {
     if (!file || !projectRoot || !isDirty) return;
@@ -215,6 +376,8 @@ export default function CodeViewer({
         setPreviewCode(previewData.code || '');
         setPreviewDiff(previewData.diff || '');
         setPreviewWarnings(Array.isArray(previewData.warnings) ? previewData.warnings : []);
+        setPreviewMode('structural');
+        setPendingSuggestionInstruction('');
         setPreviewOpen(true);
         setSaving(false);
         return;
@@ -266,10 +429,8 @@ export default function CodeViewer({
     setError(null);
 
     try {
-      const res = await fetch('/api/update-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const payload = previewMode === 'structural'
+        ? {
           projectRoot,
           filePath: file,
           graph: graphSnapshot,
@@ -281,7 +442,23 @@ export default function CodeViewer({
           changeInstructions,
           useAIRefiner: false,
           autoCommit
-        })
+        }
+        : {
+          projectRoot,
+          filePath: file,
+          graph: graphSnapshot,
+          dryRun: false,
+          originalCode: originalContent,
+          proposedCode: previewCode,
+          changeInstructions: pendingSuggestionInstruction,
+          useAIRefiner: false,
+          autoCommit
+        };
+
+      const res = await fetch('/api/update-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
       });
 
       const data = await res.json();
@@ -300,6 +477,8 @@ export default function CodeViewer({
       setPreviewCode('');
       setPreviewDiff('');
       setPreviewWarnings([]);
+      setPreviewMode('structural');
+      setPendingSuggestionInstruction('');
       onGraphUpdated && onGraphUpdated(data.graph, data.sourceMap);
       onValidationState && onValidationState(
         buildValidationOutput({ ...(data.validation || {}), ok: true }, 'Validacion exitosa.')
@@ -460,6 +639,96 @@ export default function CodeViewer({
             Ediciones estructurales en cola: {structuralChanges.length}. Guardar ejecuta preanalisis y diff.
           </div>
         )}
+
+        <div style={{ borderTop: '1px solid #1f2937', paddingTop: '8px', display: 'grid', gap: '8px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ fontSize: '11px', color: '#a5b4fc', fontWeight: 700 }}>Sugerencias IA del nodo</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '10px', color: '#94a3b8' }}>
+                <input
+                  type="checkbox"
+                  checked={applySuggestionDirect}
+                  onChange={() => setApplySuggestionDirect(v => !v)}
+                />
+                Aplicar directo
+              </label>
+              <button
+                type="button"
+                onClick={loadSuggestions}
+                disabled={suggestionsLoading || loading || saving}
+                style={{
+                  border: '1px solid #334155',
+                  background: '#0f172a',
+                  color: '#e2e8f0',
+                  fontSize: '11px',
+                  borderRadius: '6px',
+                  padding: '6px 10px',
+                  cursor: 'pointer'
+                }}
+              >
+                {suggestionsLoading ? 'Generando...' : 'Sugerir IA'}
+              </button>
+            </div>
+          </div>
+
+          {rankedSuggestions.length > 1 && (
+            <div style={{ fontSize: '10px', color: '#64748b' }}>
+              Ordenadas por impacto/riesgo (prioridad alta arriba)
+            </div>
+          )}
+
+          {suggestionError && (
+            <div style={{ fontSize: '11px', color: '#fca5a5' }}>{suggestionError}</div>
+          )}
+
+          {Array.isArray(rankedSuggestions) && rankedSuggestions.length > 0 && (
+            <div style={{ maxHeight: '170px', overflowY: 'auto', display: 'grid', gap: '6px', paddingRight: '2px' }}>
+              {rankedSuggestions.map(s => (
+                <div key={s.id} style={{ border: '1px solid #334155', borderRadius: '6px', padding: '8px', background: '#020617' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ color: '#e2e8f0', fontSize: '12px', fontWeight: 700 }}>{s.title}</div>
+                    <span style={{ fontSize: '10px', color: '#94a3b8' }}>{String(s.risk || 'medium').toUpperCase()}</span>
+                  </div>
+                  <div style={{ marginTop: '4px', color: '#cbd5e1', fontSize: '11px' }}>{s.rationale}</div>
+                  <div style={{ marginTop: '4px', color: '#94a3b8', fontSize: '10px' }}>Impacto: {s.estimatedImpact}</div>
+                  <div style={{ marginTop: '6px', display: 'flex', gap: '6px' }}>
+                    <button
+                      type="button"
+                      onClick={() => (applySuggestionDirect ? handleApplySuggestionDirect(s) : handlePreviewSuggestion(s))}
+                      disabled={saving || suggestionsLoading}
+                      style={{
+                        border: '1px solid #0369a1',
+                        background: '#0c4a6e',
+                        color: '#e0f2fe',
+                        borderRadius: '5px',
+                        padding: '4px 8px',
+                        fontSize: '11px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {activeSuggestionId === s.id ? 'Procesando...' : (applySuggestionDirect ? 'Aplicar' : 'Vista previa')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSuggestions(prev => prev.filter(x => x.id !== s.id))}
+                      style={{
+                        border: '1px solid #475569',
+                        background: '#1e293b',
+                        color: '#cbd5e1',
+                        borderRadius: '5px',
+                        padding: '4px 8px',
+                        fontSize: '11px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Descartar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="code-editor-container">
@@ -497,7 +766,7 @@ export default function CodeViewer({
           gridTemplateRows: 'auto 1fr auto'
         }}>
           <div style={{ padding: '10px 12px', borderBottom: '1px solid #1e293b', color: '#e2e8f0', fontSize: '13px', fontWeight: 700 }}>
-            Vista previa de diff (preanalisis)
+            {previewMode === 'structural' ? 'Vista previa de diff (preanalisis estructural)' : 'Vista previa de diff (sugerencia IA)'}
           </div>
           <div style={{ padding: '10px', overflow: 'auto', fontFamily: 'monospace', fontSize: '11px', color: '#cbd5e1', whiteSpace: 'pre' }}>
             {previewDiff || '(No diff)'}
@@ -530,7 +799,7 @@ export default function CodeViewer({
                 cursor: 'pointer'
               }}
             >
-              Aplicar refactor estructural
+              {previewMode === 'structural' ? 'Aplicar refactor estructural' : 'Aplicar sugerencia IA'}
             </button>
           </div>
         </div>

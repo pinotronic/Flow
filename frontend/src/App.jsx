@@ -273,7 +273,13 @@ function AppInner() {
 
     setSelectedNode(
       node?.data?.file
-        ? { file: node.data.file, line: resolvedLine, nodeId: node.id }
+        ? {
+          file: node.data.file,
+          line: resolvedLine,
+          nodeId: node.id,
+          nodeType: node.type || node.data?.nodeType || '',
+          nodeLabel: node.data?.label || ''
+        }
         : null
     );
   }, []);
@@ -536,6 +542,8 @@ function AppInner() {
         <CodeViewer
           file={selectedNode.file}
           line={selectedNode.line}
+          nodeType={selectedNode.nodeType}
+          nodeLabel={selectedNode.nodeLabel}
           projectRoot={projectRoot}
           graphSnapshot={{ nodes, edges }}
           structuralChanges={structuralChanges}

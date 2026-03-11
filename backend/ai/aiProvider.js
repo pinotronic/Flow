@@ -37,6 +37,28 @@ function buildStructuralPrompt(payload) {
   ].join('\n\n');
 }
 
+function buildSuggestPrompt(payload) {
+  const maxLines = 80;
+  const snippet = String(payload.codeSnippet || '')
+    .split('\n')
+    .slice(0, maxLines)
+    .join('\n');
+
+  return [
+    'Return ONLY valid JSON with this shape:',
+    '{ "suggestions": [{ "id": "s1", "title": "...", "rationale": "...", "instruction": "...", "risk": "low|medium|high", "estimatedImpact": "..." }] }',
+    'Generate 3 concise, practical suggestions to improve readability, maintainability, or reliability.',
+    'Do not include markdown fences.',
+    `Language: ${payload.language || 'unknown'}`,
+    `File: ${payload.filePath || ''}`,
+    `Focused line: ${payload.line || 1}`,
+    `Node type: ${payload.nodeType || ''}`,
+    `Node label: ${payload.nodeLabel || ''}`,
+    'Code snippet:',
+    snippet
+  ].join('\n\n');
+}
+
 async function callOllama(funcIR) {
   const payload = {
     model: config.ollamaModel,
@@ -142,6 +164,43 @@ async function callOpenAIStructural(payload) {
       { role: 'user', content: buildStructuralPrompt(payload) }
     ],
     temperature: 0.1,
+    response_format: { type: 'json_object' }
+  });
+
+  return response.choices[0].message.content;
+}
+
+async function callOllamaSuggest(payload) {
+  const req = {
+    model: config.ollamaModel,
+    prompt: `${systemPrompt}\n\n${buildSuggestPrompt(payload)}`,
+    stream: false,
+    options: { temperature: 0.2 }
+  };
+
+  const res = await fetch(`${config.ollamaUrl}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    timeout: 60000
+  });
+
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
+  const data = await res.json();
+  return data.response;
+}
+
+async function callOpenAISuggest(payload) {
+  const { OpenAI } = require('openai');
+  const client = new OpenAI({ apiKey: config.openaiApiKey });
+
+  const response = await client.chat.completions.create({
+    model: config.openaiModel,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: buildSuggestPrompt(payload) }
+    ],
+    temperature: 0.2,
     response_format: { type: 'json_object' }
   });
 
@@ -271,4 +330,33 @@ async function refactorStructureWithAI(payload) {
   };
 }
 
-module.exports = { analyzeFunction, refineCodeWithAI, refactorStructureWithAI };
+function normalizeSuggestionsResponse(raw) {
+  const parsed = extractJSON(raw);
+  const list = Array.isArray(parsed?.suggestions) ? parsed.suggestions : [];
+
+  return list.slice(0, 5).map((s, idx) => ({
+    id: String(s.id || `s${idx + 1}`),
+    title: String(s.title || `Sugerencia ${idx + 1}`),
+    rationale: String(s.rationale || 'Mejora sugerida por IA.'),
+    instruction: String(s.instruction || s.title || '').trim(),
+    risk: ['low', 'medium', 'high'].includes(String(s.risk || '').toLowerCase())
+      ? String(s.risk).toLowerCase()
+      : 'medium',
+    estimatedImpact: String(s.estimatedImpact || 'Impacto moderado')
+  })).filter(s => s.instruction.length > 0);
+}
+
+async function suggestCodeImprovements(payload) {
+  let rawResponse;
+  if (config.aiProvider === 'ollama') {
+    rawResponse = await callOllamaSuggest(payload);
+  } else if (config.aiProvider === 'openai') {
+    rawResponse = await callOpenAISuggest(payload);
+  } else {
+    throw new Error(`Unknown AI provider: ${config.aiProvider}`);
+  }
+
+  return normalizeSuggestionsResponse(rawResponse);
+}
+
+module.exports = { analyzeFunction, refineCodeWithAI, refactorStructureWithAI, suggestCodeImprovements };

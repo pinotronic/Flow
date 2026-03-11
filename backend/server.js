@@ -6,7 +6,7 @@ const { scanProject } = require('./parser/fileScanner');
 const { parseFile } = require('./parser/treeParser');
 const { buildIR } = require('./ir/irBuilder');
 const { resolveCallReferences } = require('./ir/crossFileResolver');
-const { analyzeFunction, refineCodeWithAI, refactorStructureWithAI } = require('./ai/aiProvider');
+const { analyzeFunction, refineCodeWithAI, refactorStructureWithAI, suggestCodeImprovements } = require('./ai/aiProvider');
 const { buildReactFlowGraph } = require('./graph/graphBuilder');
 const { appendLocalHistory, createBackup, restoreLatestBackup, runValidation, tryAutoCommit, rollbackWithGitCheckout } = require('./codegen/updateEngine');
 const cache = require('./ai/aiCache');
@@ -69,6 +69,19 @@ function buildSimpleDiff(beforeContent, afterContent) {
     if (b !== undefined) out.push(`+ ${b}`);
   }
 
+  return out.join('\n');
+}
+
+function buildSnippetAroundLine(content, line, radius = 25) {
+  const lines = String(content || '').split('\n');
+  const target = Math.max(1, Math.min(Number(line) || 1, lines.length || 1));
+  const start = Math.max(1, target - radius);
+  const end = Math.min(lines.length, target + radius);
+
+  const out = [];
+  for (let i = start; i <= end; i++) {
+    out.push(`${String(i).padStart(4, ' ')} | ${lines[i - 1] || ''}`);
+  }
   return out.join('\n');
 }
 
@@ -299,6 +312,69 @@ app.post('/sync-code', async (req, res) => {
     if (fs.existsSync(tempPath)) {
       try { fs.unlinkSync(tempPath); } catch {}
     }
+  }
+});
+
+// POST /ai/suggest - generate contextual suggestions for selected node or line
+app.post('/ai/suggest', async (req, res) => {
+  const { projectRoot, filePath, content, line = 1, nodeType = '', nodeLabel = '' } = req.body;
+
+  if (!projectRoot || !filePath || typeof content !== 'string') {
+    return res.status(400).json({ error: 'projectRoot, filePath and content are required' });
+  }
+
+  let resolved;
+  try {
+    resolved = resolveTargetPath(filePath, projectRoot);
+  } catch (e) {
+    return res.status(403).json({ error: e.message });
+  }
+
+  const language = detectLanguageFromFile(resolved.resolvedPath);
+  const codeSnippet = buildSnippetAroundLine(content, line, 30);
+
+  try {
+    const suggestions = await suggestCodeImprovements({
+      language,
+      filePath: path.relative(resolved.rootPath || projectRoot, resolved.resolvedPath),
+      line,
+      nodeType,
+      nodeLabel,
+      codeSnippet
+    });
+
+    return res.json({ success: true, language, suggestions });
+  } catch (e) {
+    logger.warn(`AI suggest failed: ${e.message}`);
+
+    const fallback = [
+      {
+        id: 'fallback_guard_clause',
+        title: 'Agregar guard clause al inicio',
+        rationale: 'Reduce anidacion y mejora legibilidad en rutas negativas.',
+        instruction: 'Agrega una validacion temprana (guard clause) para entradas invalidas y retorna de inmediato.',
+        risk: 'low',
+        estimatedImpact: 'Mejora legibilidad y mantenibilidad'
+      },
+      {
+        id: 'fallback_extract_method',
+        title: 'Extraer bloque complejo a funcion',
+        rationale: 'Reduce complejidad local y facilita pruebas unitarias.',
+        instruction: 'Extrae el bloque mas largo o repetitivo a una funcion con nombre descriptivo.',
+        risk: 'medium',
+        estimatedImpact: 'Mejora modularidad y testabilidad'
+      },
+      {
+        id: 'fallback_logging',
+        title: 'Agregar logging en ruta critica',
+        rationale: 'Ayuda a observar el flujo y diagnosticar fallos en produccion.',
+        instruction: 'Agrega logs estructurados en entradas/salidas y en manejo de errores para esta ruta de codigo.',
+        risk: 'low',
+        estimatedImpact: 'Mejora observabilidad'
+      }
+    ];
+
+    return res.json({ success: true, language, suggestions: fallback, fallback: true });
   }
 });
 
