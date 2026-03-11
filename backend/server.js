@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const { exec } = require('child_process');
 const { scanProject } = require('./parser/fileScanner');
 const { parseFile } = require('./parser/treeParser');
 const { buildIR } = require('./ir/irBuilder');
@@ -157,6 +158,110 @@ function simulateFlowPath(nodes, edges, startNodeId, maxSteps = 200, branchPrefe
     edgeId: p.viaEdgeId || null,
     nextEdgeId: p.nextEdgeId || null
   }));
+}
+
+function runShellCommand(command, cwd, timeout = 180000) {
+  return new Promise((resolve) => {
+    exec(command, { cwd, timeout, windowsHide: true }, (error, stdout, stderr) => {
+      resolve({
+        ok: !error,
+        exitCode: error && Number.isInteger(error.code) ? error.code : (error ? 1 : 0),
+        stdout: stdout || '',
+        stderr: stderr || '',
+        message: error?.message || ''
+      });
+    });
+  });
+}
+
+function guessTestCommand(projectRoot) {
+  const pkg = path.join(projectRoot, 'package.json');
+  const pyProject = path.join(projectRoot, 'pyproject.toml');
+  const reqTxt = path.join(projectRoot, 'requirements.txt');
+  const cargo = path.join(projectRoot, 'Cargo.toml');
+
+  if (fs.existsSync(pkg)) return 'npm test';
+  if (fs.existsSync(cargo)) return 'cargo test -q';
+  if (fs.existsSync(pyProject) || fs.existsSync(reqTxt)) return 'pytest -q';
+  return '';
+}
+
+function parseTraceEventsFromOutput(text) {
+  const events = [];
+  const lines = String(text || '').split(/\r?\n/);
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('CODEVIZ_TRACE:')) continue;
+
+    const payload = trimmed.slice('CODEVIZ_TRACE:'.length).trim();
+    if (!payload) continue;
+
+    try {
+      const parsed = JSON.parse(payload);
+      if (!parsed || typeof parsed !== 'object') continue;
+      events.push({
+        file: String(parsed.file || ''),
+        line: Number(parsed.line) || 0,
+        vars: parsed.vars && typeof parsed.vars === 'object' ? parsed.vars : {},
+        message: String(parsed.message || ''),
+        ts: parsed.ts || null
+      });
+    } catch {
+      // Ignore malformed trace lines.
+    }
+  }
+
+  return events;
+}
+
+function mapRuntimeTraceToSteps(nodes, edges, events) {
+  const normalizedNodes = Array.isArray(nodes) ? nodes : [];
+  const normalizedEdges = Array.isArray(edges) ? edges : [];
+  const edgeMap = new Map(normalizedEdges.map(e => [`${e.source}->${e.target}`, e.id]));
+
+  const resolveNodeForEvent = (event) => {
+    const targetFile = String(event.file || '').replace(/\\/g, '/').toLowerCase();
+    const targetLine = Number(event.line) || 0;
+    if (!targetFile || targetLine <= 0) return null;
+
+    return normalizedNodes.find(n => {
+      const file = String(n.data?.file || '').replace(/\\/g, '/').toLowerCase();
+      const sm = n.data?.sourceMap || {};
+      const start = Number(sm.startLine || n.data?.line || 0);
+      const end = Number(sm.endLine || start);
+
+      const sameFile = file.endsWith(targetFile) || targetFile.endsWith(file);
+      return sameFile && targetLine >= start && targetLine <= end;
+    }) || null;
+  };
+
+  const mapped = [];
+  let prevNodeId = null;
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i];
+    const node = resolveNodeForEvent(event);
+    if (!node) continue;
+
+    const edgeId = prevNodeId ? (edgeMap.get(`${prevNodeId}->${node.id}`) || null) : null;
+    mapped.push({
+      index: mapped.length,
+      nodeId: node.id,
+      edgeId,
+      nextEdgeId: null,
+      state: event.vars || {},
+      traceMessage: event.message || ''
+    });
+    prevNodeId = node.id;
+  }
+
+  for (let i = 0; i < mapped.length - 1; i++) {
+    const a = mapped[i];
+    const b = mapped[i + 1];
+    a.nextEdgeId = edgeMap.get(`${a.nodeId}->${b.nodeId}`) || null;
+  }
+
+  return mapped;
 }
 
 async function buildGraphForFile(absoluteFilePath, projectRoot, useAI = false, options = {}) {
@@ -480,6 +585,75 @@ app.post('/simulate-flow', async (req, res) => {
       totalSteps: steps.length,
       startNodeId: steps[0]?.nodeId || null,
       branchPreference
+    });
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
+  }
+});
+
+// POST /simulate-flow/real-trace - run tests and map runtime trace events to graph steps
+app.post('/simulate-flow/real-trace', async (req, res) => {
+  const {
+    projectRoot,
+    nodes = [],
+    edges = [],
+    testCommand = '',
+    maxSteps = 200,
+    startNodeId = null,
+    branchPreference = 'true'
+  } = req.body || {};
+
+  if (!projectRoot || !Array.isArray(nodes) || !Array.isArray(edges)) {
+    return res.status(400).json({ error: 'projectRoot, nodes and edges are required' });
+  }
+
+  const resolvedRoot = path.resolve(String(projectRoot));
+  if (!fs.existsSync(resolvedRoot)) {
+    return res.status(404).json({ error: `Project path not found: ${resolvedRoot}` });
+  }
+
+  const command = String(testCommand || '').trim() || guessTestCommand(resolvedRoot);
+  if (!command) {
+    return res.status(400).json({
+      error: 'No se pudo determinar el comando de test automaticamente. Envia testCommand.'
+    });
+  }
+
+  try {
+    const run = await runShellCommand(command, resolvedRoot, 300000);
+    const mergedOutput = `${run.stdout}\n${run.stderr}`.trim();
+    const events = parseTraceEventsFromOutput(mergedOutput);
+
+    let steps = [];
+    let source = 'runtime';
+    if (events.length > 0) {
+      steps = mapRuntimeTraceToSteps(nodes, edges, events).slice(0, Math.max(10, Math.min(Number(maxSteps) || 200, 1000)));
+    }
+
+    if (steps.length === 0) {
+      // Fallback to static simulation when runtime events are unavailable.
+      source = 'static-fallback';
+      steps = simulateFlowPath(
+        nodes,
+        edges,
+        startNodeId,
+        Math.max(10, Math.min(Number(maxSteps) || 200, 500)),
+        branchPreference
+      );
+    }
+
+    return res.json({
+      success: true,
+      source,
+      steps,
+      totalSteps: steps.length,
+      command,
+      runtime: {
+        ok: run.ok,
+        exitCode: run.exitCode,
+        traceEvents: events.length,
+        outputTail: mergedOutput.split(/\r?\n/).slice(-25).join('\n')
+      }
     });
   } catch (e) {
     return res.status(500).json({ error: e.message });

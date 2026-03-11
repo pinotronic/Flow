@@ -41,6 +41,9 @@ function AppInner() {
   const [simulationRunning, setSimulationRunning] = useState(false);
   const [simulationSpeedMs, setSimulationSpeedMs] = useState(850);
   const [branchPreference, setBranchPreference] = useState('true');
+  const [traceCommand, setTraceCommand] = useState('');
+  const [simulationSource, setSimulationSource] = useState('static');
+  const [runtimeInfo, setRuntimeInfo] = useState(null);
   const nodesRef = useRef([]);
   const edgesRef = useRef([]);
   const { fitView, setCenter } = useReactFlow();
@@ -224,6 +227,8 @@ function AppInner() {
     setSimulationRunning(false);
     setSimulationSteps([]);
     setSimulationIndex(-1);
+    setSimulationSource('static');
+    setRuntimeInfo(null);
   }, [decorateWithValidation, getStableNodeKey, setEdges, setNodes, validationErrors, validationFile]);
 
   const getBaseEdgeStyle = useCallback((edge) => ({
@@ -337,13 +342,89 @@ function AppInner() {
       setSimulationIndex(0);
       applySimulationFrame(0, steps);
       setSimulationRunning(true);
+      setSimulationSource('static');
+      setRuntimeInfo(null);
     } catch (e) {
       setSimulationRunning(false);
       setSimulationSteps([]);
       setSimulationIndex(-1);
+      setSimulationSource('static');
+      setRuntimeInfo(null);
       setError(e.message || 'Error al simular flujo');
     }
   }, [applySimulationFrame, branchPreference, selectedFunctionId, selectedNode?.nodeId]);
+
+  const runRealTraceSimulation = useCallback(async () => {
+    if (!nodesRef.current.length || !projectRoot) return;
+
+    setError(null);
+    setSimulationRunning(false);
+
+    try {
+      const scopeNodeIds = selectedFunctionId
+        ? new Set(nodesRef.current.filter(n => n.data?.funcId === selectedFunctionId).map(n => n.id))
+        : null;
+
+      const scopedNodes = scopeNodeIds
+        ? nodesRef.current.filter(n => scopeNodeIds.has(n.id))
+        : nodesRef.current;
+
+      const scopedEdges = scopeNodeIds
+        ? edgesRef.current.filter(e => scopeNodeIds.has(e.source) && scopeNodeIds.has(e.target))
+        : edgesRef.current;
+
+      const scopedStartNode = selectedNode?.nodeId && (!scopeNodeIds || scopeNodeIds.has(selectedNode.nodeId))
+        ? selectedNode.nodeId
+        : (scopedNodes[0]?.id || null);
+
+      const res = await fetch('/api/simulate-flow/real-trace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectRoot,
+          testCommand: traceCommand,
+          nodes: scopedNodes.map(n => ({
+            id: n.id,
+            type: n.type,
+            data: {
+              file: n.data?.file,
+              line: n.data?.line,
+              sourceMap: n.data?.sourceMap || null,
+              label: n.data?.label || ''
+            }
+          })),
+          edges: scopedEdges.map(e => ({ id: e.id, source: e.source, target: e.target, data: e.data || {} })),
+          startNodeId: scopedStartNode,
+          maxSteps: 300,
+          branchPreference
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'No se pudo ejecutar la traza real');
+      }
+
+      const steps = Array.isArray(data.steps) ? data.steps : [];
+      if (steps.length === 0) {
+        throw new Error('La traza no devolvio pasos');
+      }
+
+      setSimulationSteps(steps);
+      setSimulationIndex(0);
+      applySimulationFrame(0, steps);
+      setSimulationRunning(true);
+      setSimulationSource(data.source || 'runtime');
+      setRuntimeInfo(data.runtime || null);
+    } catch (e) {
+      setSimulationRunning(false);
+      setSimulationSteps([]);
+      setSimulationIndex(-1);
+      setSimulationSource('runtime');
+      setRuntimeInfo(null);
+      setError(e.message || 'Error al ejecutar traza real');
+    }
+  }, [applySimulationFrame, branchPreference, projectRoot, selectedFunctionId, selectedNode?.nodeId, traceCommand]);
 
   const jumpToSimulationStep = useCallback((idx) => {
     if (!simulationSteps.length) return;
@@ -367,6 +448,8 @@ function AppInner() {
     setSimulationRunning(false);
     setSimulationSteps([]);
     setSimulationIndex(-1);
+    setSimulationSource('static');
+    setRuntimeInfo(null);
     clearSimulationOverlay();
   }, [clearSimulationOverlay]);
 
@@ -429,6 +512,8 @@ function AppInner() {
       setSimulationRunning(false);
       setSimulationSteps([]);
       setSimulationIndex(-1);
+      setSimulationSource('static');
+      setRuntimeInfo(null);
       setSelectedFunctionId('');
       setStats(data.stats);
       setFunctions(graph.functions || []);
@@ -661,6 +746,14 @@ function AppInner() {
           </button>
           <button
             type="button"
+            onClick={runRealTraceSimulation}
+            disabled={loading || nodes.length === 0 || !projectRoot}
+            style={{ border: '1px solid #7c3aed', background: '#4c1d95', color: '#ede9fe', borderRadius: '6px', padding: '5px 8px', fontSize: '11px', cursor: 'pointer' }}
+          >
+            Traza real
+          </button>
+          <button
+            type="button"
             onClick={() => setSimulationRunning(v => !v)}
             disabled={!simulationSteps.length}
             style={{ border: '1px solid #0369a1', background: '#0c4a6e', color: '#cffafe', borderRadius: '6px', padding: '5px 8px', fontSize: '11px', cursor: 'pointer' }}
@@ -719,13 +812,52 @@ function AppInner() {
           <span style={{ color: '#64748b', fontSize: '10px' }}>
             {selectedFunctionId ? 'Scope: Funcion seleccionada' : 'Scope: Flujo global'}
           </span>
+          <span style={{ color: '#64748b', fontSize: '10px' }}>
+            Modo: {simulationSource === 'runtime' ? 'Runtime' : simulationSource === 'static-fallback' ? 'Fallback estatico' : 'Estatico'}
+          </span>
+        </div>
+
+        <div style={{
+          position: 'absolute',
+          top: '62px',
+          left: '286px',
+          zIndex: 24,
+          width: '280px',
+          background: 'rgba(2, 6, 23, 0.9)',
+          border: '1px solid #334155',
+          borderRadius: '10px',
+          padding: '8px'
+        }}>
+          <div style={{ fontSize: '10px', color: '#c4b5fd', marginBottom: '6px', fontWeight: 700 }}>
+            Comando de traza real (opcional)
+          </div>
+          <input
+            type="text"
+            value={traceCommand}
+            onChange={(e) => setTraceCommand(e.target.value)}
+            placeholder="Ej: npm test"
+            style={{
+              width: '100%',
+              background: '#0f172a',
+              color: '#e2e8f0',
+              border: '1px solid #334155',
+              borderRadius: '6px',
+              padding: '6px 8px',
+              fontSize: '11px'
+            }}
+          />
+          {runtimeInfo && (
+            <div style={{ marginTop: '6px', fontSize: '10px', color: '#94a3b8' }}>
+              exit: {runtimeInfo.exitCode} | eventos: {runtimeInfo.traceEvents}
+            </div>
+          )}
         </div>
 
         {simulationSteps.length > 0 && (
           <div style={{
             position: 'absolute',
             top: '62px',
-            left: '14px',
+            left: '574px',
             zIndex: 24,
             width: '260px',
             maxHeight: '260px',
@@ -764,6 +896,26 @@ function AppInner() {
                 </button>
               );
             })}
+
+            {simulationIndex >= 0 && simulationIndex < simulationSteps.length && (
+              <div style={{
+                marginTop: '8px',
+                borderTop: '1px solid #334155',
+                paddingTop: '6px',
+                fontSize: '10px',
+                color: '#cbd5e1'
+              }}>
+                <div style={{ color: '#93c5fd', fontWeight: 700, marginBottom: '4px' }}>Estado del paso</div>
+                {simulationSteps[simulationIndex]?.traceMessage && (
+                  <div style={{ marginBottom: '4px', color: '#a5b4fc' }}>
+                    {simulationSteps[simulationIndex].traceMessage}
+                  </div>
+                )}
+                <pre style={{ whiteSpace: 'pre-wrap', color: '#94a3b8' }}>
+                  {JSON.stringify(simulationSteps[simulationIndex]?.state || {}, null, 2)}
+                </pre>
+              </div>
+            )}
           </div>
         )}
 

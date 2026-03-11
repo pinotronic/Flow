@@ -108,6 +108,20 @@ Se anadieron mejoras para proyectos PHP antiguos:
 - Si seleccionas una funcion desde la barra lateral, la simulacion puede ejecutarse sobre esa funcion (scope por funcion).
 - Incluye timeline clickeable para saltar manualmente a cualquier paso del recorrido.
 - Incluye modo `What-if` para preferir ramas `true`, `false` o `control` durante la simulacion.
+- Incluye modo `Traza real` para ejecutar tests y mapear eventos runtime al grafo.
+
+#### Formato de eventos runtime (`CODEVIZ_TRACE`)
+
+Para que la traza real mapee estado por paso, imprime lineas con este prefijo durante tus tests:
+
+```text
+CODEVIZ_TRACE:{"file":"src/app.js","line":42,"vars":{"id":123,"status":"ok"},"message":"antes de validar"}
+```
+
+- `file`: ruta del archivo fuente
+- `line`: linea ejecutada
+- `vars`: objeto con variables/estado
+- `message`: texto libre opcional
 
 ## Validacion Antes de Guardar
 
