@@ -104,6 +104,7 @@ Endpoint de autocompletado:
 
 - Endpoint backend: `POST /api/simulate-flow`
 - Controles en canvas: `Simular`, `Play/Pausa`, `Paso`, `Reset` y slider de velocidad.
+- Controles de camara: `Seguir nodo` (auto-centrado) y slider de `Zoom` durante playback.
 - La simulacion realiza un recorrido estatico determinista sobre el grafo actual.
 - Se resalta:
   - nodo activo (cian)

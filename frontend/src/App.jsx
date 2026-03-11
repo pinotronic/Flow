@@ -40,6 +40,8 @@ function AppInner() {
   const [simulationIndex, setSimulationIndex] = useState(-1);
   const [simulationRunning, setSimulationRunning] = useState(false);
   const [simulationSpeedMs, setSimulationSpeedMs] = useState(850);
+  const [followSimulation, setFollowSimulation] = useState(true);
+  const [simulationZoom, setSimulationZoom] = useState(1.35);
   const [branchPreference, setBranchPreference] = useState('true');
   const [traceCommand, setTraceCommand] = useState('');
   const [simulationSource, setSimulationSource] = useState('static');
@@ -296,7 +298,19 @@ function AppInner() {
     edgesRef.current = nextEdges;
     setNodes(nextNodes);
     setEdges(nextEdges);
-  }, [clearSimulationOverlay, getBaseEdgeStyle, setEdges, setNodes]);
+
+    if (followSimulation) {
+      const activeNode = nextNodes.find(n => n.id === activeStep.nodeId);
+      if (activeNode) {
+        // Keep active step in view so users can follow playback easily.
+        setCenter(
+          activeNode.position.x + 90,
+          activeNode.position.y + 30,
+          { zoom: simulationZoom, duration: 320 }
+        );
+      }
+    }
+  }, [clearSimulationOverlay, followSimulation, getBaseEdgeStyle, setCenter, setEdges, setNodes, simulationZoom]);
 
   const startFlowSimulation = useCallback(async () => {
     if (!nodesRef.current.length) return;
@@ -880,6 +894,25 @@ function AppInner() {
               step="100"
               value={simulationSpeedMs}
               onChange={(e) => setSimulationSpeedMs(Number(e.target.value))}
+            />
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#94a3b8', fontSize: '10px' }}>
+            Seguir nodo
+            <input
+              type="checkbox"
+              checked={followSimulation}
+              onChange={(e) => setFollowSimulation(e.target.checked)}
+            />
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#94a3b8', fontSize: '10px' }}>
+            Zoom
+            <input
+              type="range"
+              min="1.0"
+              max="2.2"
+              step="0.1"
+              value={simulationZoom}
+              onChange={(e) => setSimulationZoom(Number(e.target.value))}
             />
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#94a3b8', fontSize: '10px' }}>
