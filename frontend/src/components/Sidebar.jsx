@@ -7,18 +7,50 @@ const typeColors = {
   await: '#06b6d4', return: '#22c55e', error: '#ef4444'
 };
 
-export default function Sidebar({ stats, functions, onFunctionSelect, onAnalyze, loading, useAI, onToggleAI }) {
+export default function Sidebar({
+  stats,
+  functions,
+  onFunctionSelect,
+  onAnalyze,
+  loading,
+  useAI,
+  onToggleAI,
+  collapsed = false,
+  onToggleCollapse
+}) {
   return (
     <div style={{
-      width: '260px', background: '#111', borderRight: '1px solid #222',
-      display: 'flex', flexDirection: 'column', padding: '16px', gap: '16px',
+      width: collapsed ? '46px' : '260px', background: '#111', borderRight: '1px solid #222',
+      display: 'flex', flexDirection: 'column', padding: collapsed ? '8px' : '16px', gap: collapsed ? '10px' : '16px',
       height: '100vh', overflow: 'hidden'
     }}>
-      <div>
-        <h1 style={{ fontSize: '16px', fontWeight: 'bold', color: '#fff', marginBottom: '4px' }}>
-          Code Flow
-        </h1>
-        <p style={{ fontSize: '11px', color: '#555' }}>Sistema de observabilidad</p>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: collapsed ? 'center' : 'space-between', gap: '8px' }}>
+        {!collapsed && (
+          <div>
+            <h1 style={{ fontSize: '16px', fontWeight: 'bold', color: '#fff', marginBottom: '4px' }}>
+              Code Flow
+            </h1>
+            <p style={{ fontSize: '11px', color: '#555' }}>Sistema de observabilidad</p>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title={collapsed ? 'Expandir menu lateral' : 'Colapsar menu lateral'}
+          style={{
+            width: '30px',
+            height: '30px',
+            border: '1px solid #334155',
+            borderRadius: '6px',
+            background: '#0f172a',
+            color: '#cbd5e1',
+            cursor: 'pointer',
+            fontSize: '13px',
+            fontWeight: 'bold'
+          }}
+        >
+          {collapsed ? '>' : '<'}
+        </button>
       </div>
 
       <div>
@@ -31,15 +63,17 @@ export default function Sidebar({ stats, functions, onFunctionSelect, onAnalyze,
             cursor: loading ? 'not-allowed' : 'pointer', fontWeight: 'bold', fontSize: '13px'
           }}
         >
-          {loading ? 'Analizando...' : 'Abrir Proyecto'}
+          {collapsed ? (loading ? '...' : '+') : (loading ? 'Analizando...' : 'Abrir Proyecto')}
         </button>
-        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px', cursor: 'pointer', fontSize: '12px', color: '#888' }}>
-          <input type="checkbox" checked={useAI} onChange={onToggleAI} style={{ cursor: 'pointer' }} />
-          Usar enriquecimiento con IA
-        </label>
+        {!collapsed && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px', cursor: 'pointer', fontSize: '12px', color: '#888' }}>
+            <input type="checkbox" checked={useAI} onChange={onToggleAI} style={{ cursor: 'pointer' }} />
+            Usar enriquecimiento con IA
+          </label>
+        )}
       </div>
 
-      {stats && (
+      {!collapsed && stats && (
         <div style={{ background: '#1a1a1a', borderRadius: '8px', padding: '12px' }}>
           <div style={{ fontSize: '11px', color: '#555', marginBottom: '8px', textTransform: 'uppercase' }}>Estadisticas</div>
           {[
@@ -57,7 +91,7 @@ export default function Sidebar({ stats, functions, onFunctionSelect, onAnalyze,
         </div>
       )}
 
-      {functions && functions.length > 0 && (
+      {!collapsed && functions && functions.length > 0 && (
         <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <SearchBar functions={functions} onSelect={onFunctionSelect} />
           <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -80,17 +114,19 @@ export default function Sidebar({ stats, functions, onFunctionSelect, onAnalyze,
         </div>
       )}
 
-      <div>
-        <div style={{ fontSize: '10px', color: '#333', marginBottom: '6px', textTransform: 'uppercase' }}>Leyenda</div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-          {Object.entries(typeColors).map(([type, color]) => (
-            <div key={type} style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10px', color: '#555' }}>
-              <div style={{ width: '8px', height: '8px', borderRadius: '2px', background: color }} />
-              {type}
-            </div>
-          ))}
+      {!collapsed && (
+        <div>
+          <div style={{ fontSize: '10px', color: '#333', marginBottom: '6px', textTransform: 'uppercase' }}>Leyenda</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+            {Object.entries(typeColors).map(([type, color]) => (
+              <div key={type} style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10px', color: '#555' }}>
+                <div style={{ width: '8px', height: '8px', borderRadius: '2px', background: color }} />
+                {type}
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

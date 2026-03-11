@@ -71,6 +71,8 @@ function suggestionScore(suggestion) {
 export default function CodeViewer({
   file,
   line,
+  lineFocusToken,
+  suspendSync = false,
   nodeType,
   nodeLabel,
   projectRoot,
@@ -229,7 +231,7 @@ export default function CodeViewer({
     }, 1200);
 
     view.focus();
-  }, [file, line, loading]);
+  }, [file, line, loading, lineFocusToken]);
 
   useEffect(() => () => {
     if (flashTimerRef.current) {
@@ -348,7 +350,7 @@ export default function CodeViewer({
 
       setContent(data.code);
       setOriginalContent(data.code);
-      onGraphUpdated && onGraphUpdated(data.graph, data.sourceMap);
+      onGraphUpdated && onGraphUpdated(data.graph, { source: 'save', sourceMap: data.sourceMap, filePath: file });
       onValidationState && onValidationState(
         buildValidationOutput({ ...(data.validation || {}), ok: true }, 'Validacion exitosa.')
       );
@@ -363,7 +365,7 @@ export default function CodeViewer({
   };
 
   useEffect(() => {
-    if (!file || !projectRoot || !isDirty) return;
+    if (!file || !projectRoot || !isDirty || suspendSync) return;
     const timer = setTimeout(async () => {
       try {
         setSyncStatus('syncing');
@@ -380,7 +382,7 @@ export default function CodeViewer({
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.error || 'Sync failed');
 
-        onGraphUpdated && onGraphUpdated(data.graph, data.sourceMap);
+        onGraphUpdated && onGraphUpdated(data.graph, { source: 'sync', sourceMap: data.sourceMap, filePath: file });
         setSyncStatus('synced');
       } catch (e) {
         setSyncStatus('error');
@@ -389,7 +391,7 @@ export default function CodeViewer({
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [file, projectRoot, content, isDirty, syncSignal, onGraphUpdated]);
+  }, [file, projectRoot, content, isDirty, suspendSync, syncSignal, onGraphUpdated]);
 
   const handleSave = async () => {
     if (!file || !projectRoot) return;
@@ -458,7 +460,7 @@ export default function CodeViewer({
 
       setContent(data.code);
       setOriginalContent(data.code);
-      onGraphUpdated && onGraphUpdated(data.graph, data.sourceMap);
+      onGraphUpdated && onGraphUpdated(data.graph, { source: 'save', sourceMap: data.sourceMap, filePath: file });
       onValidationState && onValidationState(
         buildValidationOutput({ ...(data.validation || {}), ok: true }, 'Validacion exitosa.')
       );
@@ -527,7 +529,7 @@ export default function CodeViewer({
       setPreviewWarnings([]);
       setPreviewMode('structural');
       setPendingSuggestionInstruction('');
-      onGraphUpdated && onGraphUpdated(data.graph, data.sourceMap);
+      onGraphUpdated && onGraphUpdated(data.graph, { source: 'save', sourceMap: data.sourceMap, filePath: file });
       onValidationState && onValidationState(
         buildValidationOutput({ ...(data.validation || {}), ok: true }, 'Validacion exitosa.')
       );
@@ -581,7 +583,7 @@ export default function CodeViewer({
       });
       const syncData = await syncRes.json();
       if (syncRes.ok && syncData.success) {
-        onGraphUpdated && onGraphUpdated(syncData.graph, syncData.sourceMap);
+        onGraphUpdated && onGraphUpdated(syncData.graph, { source: 'save', sourceMap: syncData.sourceMap, filePath: file });
       }
       onStructuralChangesReset && onStructuralChangesReset();
       setSyncStatus('saved');

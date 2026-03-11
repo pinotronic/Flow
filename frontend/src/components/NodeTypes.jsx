@@ -36,6 +36,8 @@ function BaseNode({ data, type }) {
   const isOrphaned = Boolean(data.orphaned);
   const isSimulationActive = Boolean(data.simulationActive);
   const isSimulationVisited = Boolean(data.simulationVisited);
+  const simulationTransition = String(data.simulationTransition || '');
+  const simulationStackDepth = Number(data.simulationStackDepth || 0);
   const mergedStyle = hasValidationError
     ? {
       ...style,
@@ -85,6 +87,21 @@ function BaseNode({ data, type }) {
       {isSimulationActive && (
         <div style={{ marginTop: '4px', fontSize: '9px', color: '#67e8f9' }}>
           Paso activo de simulacion
+        </div>
+      )}
+      {isSimulationActive && simulationTransition === 'call' && (
+        <div style={{ marginTop: '4px', fontSize: '9px', color: '#c4b5fd' }}>
+          CALL -> entrando a funcion
+        </div>
+      )}
+      {isSimulationActive && simulationTransition === 'return' && (
+        <div style={{ marginTop: '4px', fontSize: '9px', color: '#86efac' }}>
+          RET -> regresando al caller
+        </div>
+      )}
+      {isSimulationActive && simulationStackDepth > 0 && (
+        <div style={{ marginTop: '3px', fontSize: '9px', color: '#cbd5e1' }}>
+          Stack depth: {simulationStackDepth}
         </div>
       )}
       {data.file && (

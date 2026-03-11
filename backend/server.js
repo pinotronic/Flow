@@ -12,12 +12,26 @@ const { buildReactFlowGraph } = require('./graph/graphBuilder');
 const { appendLocalHistory, createBackup, restoreLatestBackup, runValidation, tryAutoCommit, rollbackWithGitCheckout } = require('./codegen/updateEngine');
 const cache = require('./ai/aiCache');
 const logger = require('./utils/logger');
+const appConfig = require('../config/config.json');
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
 const parseCache = new Map();
+const AI_FUNCTION_TIMEOUT_MS = Math.max(2000, Number(appConfig.aiFunctionTimeoutMs) || 12000);
+
+function withTimeout(promise, ms, label = 'operation') {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      const timeout = setTimeout(() => {
+        clearTimeout(timeout);
+        reject(new Error(`${label} timed out after ${ms}ms`));
+      }, ms);
+    })
+  ]);
+}
 
 function buildParseCacheKey(fileInfo) {
   return [fileInfo.path, fileInfo.ext, fileInfo.size, Math.floor(fileInfo.mtimeMs || 0)].join('|');
@@ -111,8 +125,17 @@ function localCompletionFallback(language, prefix = '') {
     .map(item => ({ label: item, insertText: item, detail: 'Sugerencia local', type: 'keyword' }));
 }
 
-function simulateFlowPath(nodes, edges, startNodeId, maxSteps = 200, branchPreference = 'true') {
+function simulateFlowPath(
+  nodes,
+  edges,
+  startNodeId,
+  maxSteps = 200,
+  branchPreference = 'true',
+  simulationMode = 'local',
+  maxCallDepth = 4
+) {
   const nodeIds = new Set((nodes || []).map(n => n.id));
+  const nodeById = new Map((nodes || []).map(n => [n.id, n]));
   const safeEdges = (edges || []).filter(e => nodeIds.has(e.source) && nodeIds.has(e.target));
 
   const outgoing = new Map();
@@ -138,38 +161,89 @@ function simulateFlowPath(nodes, edges, startNodeId, maxSteps = 200, branchPrefe
 
   const visitBudget = new Map();
   const path = [];
+  const callStack = [];
   let current = chosenStart;
+  const mode = String(simulationMode || 'local').toLowerCase() === 'interprocedural' ? 'interprocedural' : 'local';
+  const depthLimit = Math.max(0, Math.min(Number(maxCallDepth) || 4, 12));
+
+  const rankEdge = (edge) => {
+    const pref = String(branchPreference || 'true').toLowerCase();
+    const type = String(edge?.data?.edgeType || '').toLowerCase();
+
+    const primary = pref === 'false'
+      ? ['false', 'control', 'true', 'loop-back']
+      : pref === 'control'
+        ? ['control', 'true', 'false', 'loop-back']
+        : ['true', 'control', 'false', 'loop-back'];
+
+    const idx = primary.indexOf(type);
+    return idx === -1 ? 99 : idx + 1;
+  };
 
   for (let step = 0; step < maxSteps && current; step++) {
-    const budget = visitBudget.get(current) || 0;
+    const currentNode = nodeById.get(current) || {};
+    const budgetKey = `${current}|${callStack.length}`;
+    const budget = visitBudget.get(budgetKey) || 0;
     if (budget >= 2) break;
-    visitBudget.set(current, budget + 1);
+    visitBudget.set(budgetKey, budget + 1);
 
-    path.push({ nodeId: current, viaEdgeId: path.length > 0 ? path[path.length - 1].nextEdgeId || null : null });
+    path.push({
+      nodeId: current,
+      viaEdgeId: path.length > 0 ? path[path.length - 1].nextEdgeId || null : null,
+      stackDepth: callStack.length,
+      transition: null
+    });
+
+    // Returning from a function is represented by return nodes or dead-ends in interprocedural mode.
+    const isReturnLike = String(currentNode.type || '').toLowerCase() === 'return';
+    if (mode === 'interprocedural' && callStack.length > 0 && isReturnLike) {
+      const frame = callStack.pop();
+      if (frame?.returnNodeId && nodeIds.has(frame.returnNodeId)) {
+        path[path.length - 1].nextEdgeId = null;
+        path[path.length - 1].transition = 'return';
+        current = frame.returnNodeId;
+        continue;
+      }
+    }
 
     const outs = outgoing.get(current) || [];
-    if (outs.length === 0) break;
+    if (outs.length === 0) {
+      if (mode === 'interprocedural' && callStack.length > 0) {
+        const frame = callStack.pop();
+        if (frame?.returnNodeId && nodeIds.has(frame.returnNodeId)) {
+          path[path.length - 1].nextEdgeId = null;
+          path[path.length - 1].transition = 'return';
+          current = frame.returnNodeId;
+          continue;
+        }
+      }
+      break;
+    }
+
+    const crossEdges = outs.filter(e => String(e.id || '').startsWith('cross_'));
+    const localEdges = outs.filter(e => !String(e.id || '').startsWith('cross_'));
+
+    if (mode === 'interprocedural' && crossEdges.length > 0 && callStack.length < depthLimit) {
+      const rankedCross = [...crossEdges].sort((a, b) => rankEdge(a) - rankEdge(b));
+      const rankedLocal = [...localEdges].sort((a, b) => rankEdge(a) - rankEdge(b));
+
+      const nextCross = rankedCross[0];
+      const resumeEdge = rankedLocal[0] || null;
+
+      callStack.push({
+        callerNodeId: current,
+        returnNodeId: resumeEdge ? resumeEdge.target : null
+      });
+
+      path[path.length - 1].nextEdgeId = nextCross.id;
+      path[path.length - 1].transition = 'call';
+      current = nextCross.target;
+      continue;
+    }
 
     // Deterministic choice with optional branch preference for what-if simulation.
     const ranked = [...outs].sort((a, b) => {
-      const typeA = String(a.data?.edgeType || '').toLowerCase();
-      const typeB = String(b.data?.edgeType || '').toLowerCase();
-
-      const pref = String(branchPreference || 'true').toLowerCase();
-      const primary = pref === 'false'
-        ? ['false', 'control', 'true', 'loop-back']
-        : pref === 'control'
-          ? ['control', 'true', 'false', 'loop-back']
-          : ['true', 'control', 'false', 'loop-back'];
-
-      const rankOf = (t) => {
-        const idx = primary.indexOf(t);
-        return idx === -1 ? 99 : idx + 1;
-      };
-
-      const ra = rankOf(typeA);
-      const rb = rankOf(typeB);
-      return ra - rb;
+      return rankEdge(a) - rankEdge(b);
     });
 
     const nextEdge = ranked[0];
@@ -181,7 +255,9 @@ function simulateFlowPath(nodes, edges, startNodeId, maxSteps = 200, branchPrefe
     index: idx,
     nodeId: p.nodeId,
     edgeId: p.viaEdgeId || null,
-    nextEdgeId: p.nextEdgeId || null
+    nextEdgeId: p.nextEdgeId || null,
+    stackDepth: p.stackDepth || 0,
+    transition: p.transition || null
   }));
 }
 
@@ -325,7 +401,16 @@ async function buildGraphForFile(absoluteFilePath, projectRoot, useAI = false, o
         })
       };
 
-      const result = await analyzeFunction(funcIR);
+      let result = null;
+      try {
+        result = await withTimeout(
+          analyzeFunction(funcIR),
+          AI_FUNCTION_TIMEOUT_MS,
+          `AI analysis for ${func.name}`
+        );
+      } catch (e) {
+        logger.warn(e.message);
+      }
       return result ? { funcId: func.id, data: result } : null;
     });
 
@@ -408,8 +493,7 @@ app.post('/analyze', async (req, res) => {
     if (useAI && ir.functions.length > 0) {
       logger.info(`Running AI analysis on ${ir.functions.length} functions...`);
 
-      const config = require('../config/config.json');
-      const maxNodes = config.maxNodesPerFunction || 50;
+      const maxNodes = appConfig.maxNodesPerFunction || 50;
 
       const aiPromises = ir.functions.map(async func => {
         const funcNodes = ir.nodes.filter(n => n.function === func.name && n.file === func.file);
@@ -425,7 +509,16 @@ app.post('/analyze', async (req, res) => {
           })
         };
 
-        const result = await analyzeFunction(funcIR);
+        let result = null;
+        try {
+          result = await withTimeout(
+            analyzeFunction(funcIR),
+            AI_FUNCTION_TIMEOUT_MS,
+            `AI analysis for ${func.name}`
+          );
+        } catch (e) {
+          logger.warn(e.message);
+        }
         return result ? { funcId: func.id, data: result } : null;
       });
 
@@ -632,7 +725,9 @@ app.post('/simulate-flow', async (req, res) => {
     edges = [],
     startNodeId = null,
     maxSteps = 120,
-    branchPreference = 'true'
+    branchPreference = 'true',
+    simulationMode = 'local',
+    maxCallDepth = 4
   } = req.body || {};
 
   if (!Array.isArray(nodes) || !Array.isArray(edges)) {
@@ -645,14 +740,18 @@ app.post('/simulate-flow', async (req, res) => {
       edges,
       startNodeId,
       Math.max(10, Math.min(Number(maxSteps) || 120, 500)),
-      branchPreference
+      branchPreference,
+      simulationMode,
+      maxCallDepth
     );
     return res.json({
       success: true,
       steps,
       totalSteps: steps.length,
       startNodeId: steps[0]?.nodeId || null,
-      branchPreference
+      branchPreference,
+      simulationMode: String(simulationMode || 'local').toLowerCase() === 'interprocedural' ? 'interprocedural' : 'local',
+      maxCallDepth: Math.max(0, Math.min(Number(maxCallDepth) || 4, 12))
     });
   } catch (e) {
     return res.status(500).json({ error: e.message });
@@ -668,7 +767,9 @@ app.post('/simulate-flow/real-trace', async (req, res) => {
     testCommand = '',
     maxSteps = 200,
     startNodeId = null,
-    branchPreference = 'true'
+    branchPreference = 'true',
+    simulationMode = 'local',
+    maxCallDepth = 4
   } = req.body || {};
 
   if (!projectRoot || !Array.isArray(nodes) || !Array.isArray(edges)) {
@@ -682,8 +783,30 @@ app.post('/simulate-flow/real-trace', async (req, res) => {
 
   const command = String(testCommand || '').trim() || guessTestCommand(resolvedRoot);
   if (!command) {
-    return res.status(400).json({
-      error: 'No se pudo determinar el comando de test automaticamente. Envia testCommand.'
+    const steps = simulateFlowPath(
+      nodes,
+      edges,
+      startNodeId,
+      Math.max(10, Math.min(Number(maxSteps) || 200, 500)),
+      branchPreference,
+      simulationMode,
+      maxCallDepth
+    );
+
+    return res.json({
+      success: true,
+      source: 'static-fallback',
+      steps,
+      totalSteps: steps.length,
+      command: null,
+      simulationMode: String(simulationMode || 'local').toLowerCase() === 'interprocedural' ? 'interprocedural' : 'local',
+      maxCallDepth: Math.max(0, Math.min(Number(maxCallDepth) || 4, 12)),
+      runtime: {
+        ok: false,
+        exitCode: null,
+        traceEvents: 0,
+        outputTail: 'No se pudo determinar automaticamente el comando de test. Se uso fallback estatico.'
+      }
     });
   }
 
@@ -706,7 +829,9 @@ app.post('/simulate-flow/real-trace', async (req, res) => {
         edges,
         startNodeId,
         Math.max(10, Math.min(Number(maxSteps) || 200, 500)),
-        branchPreference
+        branchPreference,
+        simulationMode,
+        maxCallDepth
       );
     }
 
@@ -716,6 +841,8 @@ app.post('/simulate-flow/real-trace', async (req, res) => {
       steps,
       totalSteps: steps.length,
       command,
+      simulationMode: String(simulationMode || 'local').toLowerCase() === 'interprocedural' ? 'interprocedural' : 'local',
+      maxCallDepth: Math.max(0, Math.min(Number(maxCallDepth) || 4, 12)),
       runtime: {
         ok: run.ok,
         exitCode: run.exitCode,

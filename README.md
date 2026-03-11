@@ -1,3 +1,5 @@
+### Pino Martin Vargas Marquez
+
 # Code Flow Visualizer
 
 Herramienta para analizar y visualizar flujo de codigo con soporte opcional de IA.
@@ -54,6 +56,7 @@ http://localhost:3000
 2. Ingresa la ruta absoluta del proyecto que quieres analizar.
 3. El sistema escanea archivos, parsea funciones, construye IR y renderiza el grafo.
 4. Selecciona nodos para ver el codigo y usa la barra lateral para buscar funciones.
+5. Puedes colapsar/expandir el menu lateral izquierdo para ganar superficie de canvas.
 
 ## Lenguajes Soportados
 
@@ -105,6 +108,9 @@ Endpoint de autocompletado:
 - Endpoint backend: `POST /api/simulate-flow`
 - Controles en canvas: `Simular`, `Play/Pausa`, `Paso`, `Reset` y slider de velocidad.
 - Controles de camara: `Seguir nodo` (auto-centrado) y slider de `Zoom` durante playback.
+- Control de editor: `Seguir codigo` para activar/desactivar el auto-enfoque a la linea activa del nodo en cada paso.
+- Las preferencias de simulacion (`Seguir nodo`, `Seguir codigo`, `Zoom`, `Velocidad`, `What-if`, `Modo` y `Prof. llamada`) se recuerdan automaticamente en el navegador.
+- Incluye `Restaurar ajustes` para volver rapidamente a los valores por defecto de simulacion.
 - La simulacion realiza un recorrido estatico determinista sobre el grafo actual.
 - Se resalta:
   - nodo activo (cian)
@@ -114,7 +120,10 @@ Endpoint de autocompletado:
 - Si seleccionas una funcion desde la barra lateral, la simulacion puede ejecutarse sobre esa funcion (scope por funcion).
 - Incluye timeline clickeable para saltar manualmente a cualquier paso del recorrido.
 - Incluye modo `What-if` para preferir ramas `true`, `false` o `control` durante la simulacion.
+- Incluye selector de modo de flujo: `Local` (intra-funcion) o `Con llamadas` (interprocedural con entrada/salida de funciones).
+- El modo `Con llamadas` usa una pila de llamadas y permite ajustar `Prof. llamada` para limitar la profundidad y evitar recorridos excesivos.
 - Incluye modo `Traza real` para ejecutar tests y mapear eventos runtime al grafo.
+- La UI indica claramente si la fuente fue `Runtime real` o `Fallback estatico` (cuando no hay eventos `CODEVIZ_TRACE`).
 - Permite exportar la sesion de simulacion/timeline a JSON para compartirla.
 - Timeline con filtros por texto, archivo y variable de estado.
 
@@ -130,6 +139,21 @@ CODEVIZ_TRACE:{"file":"src/app.js","line":42,"vars":{"id":123,"status":"ok"},"me
 - `line`: linea ejecutada
 - `vars`: objeto con variables/estado
 - `message`: texto libre opcional
+
+##### Demo rapida en este repositorio
+
+Para probar `Traza real` de inmediato con eventos reales:
+
+1. Analiza este repo desde la raiz (`code-visualizer`).
+2. En `Comando de traza real`, usa:
+
+```text
+npm --prefix backend run test:trace-demo
+```
+
+3. Pulsa `Traza real`.
+
+El test `backend/tests/codevizTrace.demo.trace.js` emite varios eventos `CODEVIZ_TRACE` contra `backend/tests/traceTarget.js` para que el grafo pueda mapear pasos runtime.
 
 ## Validacion Antes de Guardar
 
