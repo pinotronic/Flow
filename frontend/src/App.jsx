@@ -25,6 +25,7 @@ function AppInner() {
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const [stats, setStats] = useState(null);
   const [functions, setFunctions] = useState([]);
+  const [selectedFunctionId, setSelectedFunctionId] = useState('');
   const [selectedNode, setSelectedNode] = useState(null);
   const [projectRoot, setProjectRoot] = useState('');
   const [loading, setLoading] = useState(false);
@@ -35,12 +36,26 @@ function AppInner() {
   const [validationFile, setValidationFile] = useState('');
   const [validationState, setValidationState] = useState({ ok: true, command: '', output: '', exitCode: null });
   const [structuralChanges, setStructuralChanges] = useState([]);
+  const [simulationSteps, setSimulationSteps] = useState([]);
+  const [simulationIndex, setSimulationIndex] = useState(-1);
+  const [simulationRunning, setSimulationRunning] = useState(false);
+  const [simulationSpeedMs, setSimulationSpeedMs] = useState(850);
+  const [branchPreference, setBranchPreference] = useState('true');
   const nodesRef = useRef([]);
+  const edgesRef = useRef([]);
   const { fitView, setCenter } = useReactFlow();
 
   useEffect(() => {
     nodesRef.current = nodes;
   }, [nodes]);
+
+  useEffect(() => {
+    edgesRef.current = edges;
+  }, [edges]);
+
+  useEffect(() => () => {
+    setSimulationRunning(false);
+  }, []);
 
   const getStableNodeKey = useCallback((node) => {
     const sourceMap = node.data?.sourceMap || {};
@@ -205,7 +220,174 @@ function AppInner() {
     nodesRef.current = laid;
     setNodes(laid);
     setEdges(styledEdges);
+    edgesRef.current = styledEdges;
+    setSimulationRunning(false);
+    setSimulationSteps([]);
+    setSimulationIndex(-1);
   }, [decorateWithValidation, getStableNodeKey, setEdges, setNodes, validationErrors, validationFile]);
+
+  const getBaseEdgeStyle = useCallback((edge) => ({
+    stroke: edge.data?.invalidType ? '#ef4444' : edgeColor(edge.data?.edgeType),
+    strokeWidth: 1.5,
+    strokeDasharray: edge.data?.invalidType ? '5 4' : undefined
+  }), []);
+
+  const clearSimulationOverlay = useCallback(() => {
+    const clearedNodes = nodesRef.current.map(n => ({
+      ...n,
+      data: {
+        ...n.data,
+        simulationActive: false,
+        simulationVisited: false
+      }
+    }));
+
+    const clearedEdges = edgesRef.current.map(e => ({
+      ...e,
+      style: getBaseEdgeStyle(e)
+    }));
+
+    nodesRef.current = clearedNodes;
+    edgesRef.current = clearedEdges;
+    setNodes(clearedNodes);
+    setEdges(clearedEdges);
+  }, [getBaseEdgeStyle, setEdges, setNodes]);
+
+  const applySimulationFrame = useCallback((index, steps) => {
+    if (!Array.isArray(steps) || steps.length === 0 || index < 0 || index >= steps.length) {
+      clearSimulationOverlay();
+      return;
+    }
+
+    const activeStep = steps[index];
+    const visitedNodeIds = new Set(steps.slice(0, index + 1).map(s => s.nodeId));
+    const visitedEdgeIds = new Set(steps.slice(0, index + 1).map(s => s.edgeId).filter(Boolean));
+    const activeEdgeId = activeStep?.nextEdgeId || null;
+
+    const nextNodes = nodesRef.current.map(n => ({
+      ...n,
+      data: {
+        ...n.data,
+        simulationVisited: visitedNodeIds.has(n.id),
+        simulationActive: n.id === activeStep.nodeId
+      }
+    }));
+
+    const nextEdges = edgesRef.current.map(e => {
+      let style = getBaseEdgeStyle(e);
+      if (visitedEdgeIds.has(e.id)) {
+        style = { ...style, stroke: '#f59e0b', strokeWidth: 2.4 };
+      }
+      if (activeEdgeId && e.id === activeEdgeId) {
+        style = { ...style, stroke: '#22d3ee', strokeWidth: 3 };
+      }
+      return { ...e, style };
+    });
+
+    nodesRef.current = nextNodes;
+    edgesRef.current = nextEdges;
+    setNodes(nextNodes);
+    setEdges(nextEdges);
+  }, [clearSimulationOverlay, getBaseEdgeStyle, setEdges, setNodes]);
+
+  const startFlowSimulation = useCallback(async () => {
+    if (!nodesRef.current.length) return;
+
+    setError(null);
+    try {
+      const scopeNodeIds = selectedFunctionId
+        ? new Set(nodesRef.current.filter(n => n.data?.funcId === selectedFunctionId).map(n => n.id))
+        : null;
+
+      const scopedNodes = scopeNodeIds
+        ? nodesRef.current.filter(n => scopeNodeIds.has(n.id))
+        : nodesRef.current;
+
+      const scopedEdges = scopeNodeIds
+        ? edgesRef.current.filter(e => scopeNodeIds.has(e.source) && scopeNodeIds.has(e.target))
+        : edgesRef.current;
+
+      const scopedStartNode = selectedNode?.nodeId && (!scopeNodeIds || scopeNodeIds.has(selectedNode.nodeId))
+        ? selectedNode.nodeId
+        : (scopedNodes[0]?.id || null);
+
+      const res = await fetch('/api/simulate-flow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nodes: scopedNodes.map(n => ({ id: n.id, type: n.type })),
+          edges: scopedEdges.map(e => ({ id: e.id, source: e.source, target: e.target, data: e.data || {} })),
+          startNodeId: scopedStartNode,
+          maxSteps: 200,
+          branchPreference
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'No se pudo iniciar la simulacion');
+      }
+
+      const steps = Array.isArray(data.steps) ? data.steps : [];
+      if (steps.length === 0) {
+        throw new Error('No hay pasos de simulacion para el flujo actual');
+      }
+
+      setSimulationSteps(steps);
+      setSimulationIndex(0);
+      applySimulationFrame(0, steps);
+      setSimulationRunning(true);
+    } catch (e) {
+      setSimulationRunning(false);
+      setSimulationSteps([]);
+      setSimulationIndex(-1);
+      setError(e.message || 'Error al simular flujo');
+    }
+  }, [applySimulationFrame, branchPreference, selectedFunctionId, selectedNode?.nodeId]);
+
+  const jumpToSimulationStep = useCallback((idx) => {
+    if (!simulationSteps.length) return;
+    const clamped = Math.max(0, Math.min(idx, simulationSteps.length - 1));
+    setSimulationRunning(false);
+    setSimulationIndex(clamped);
+    applySimulationFrame(clamped, simulationSteps);
+  }, [applySimulationFrame, simulationSteps]);
+
+  const stepSimulationForward = useCallback(() => {
+    if (!simulationSteps.length) return;
+    const nextIdx = Math.min(simulationIndex + 1, simulationSteps.length - 1);
+    setSimulationIndex(nextIdx);
+    applySimulationFrame(nextIdx, simulationSteps);
+    if (nextIdx >= simulationSteps.length - 1) {
+      setSimulationRunning(false);
+    }
+  }, [applySimulationFrame, simulationIndex, simulationSteps]);
+
+  const resetSimulation = useCallback(() => {
+    setSimulationRunning(false);
+    setSimulationSteps([]);
+    setSimulationIndex(-1);
+    clearSimulationOverlay();
+  }, [clearSimulationOverlay]);
+
+  useEffect(() => {
+    if (!simulationRunning || !simulationSteps.length) return;
+    if (simulationIndex >= simulationSteps.length - 1) {
+      setSimulationRunning(false);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const nextIdx = Math.min(simulationIndex + 1, simulationSteps.length - 1);
+      setSimulationIndex(nextIdx);
+      applySimulationFrame(nextIdx, simulationSteps);
+      if (nextIdx >= simulationSteps.length - 1) {
+        setSimulationRunning(false);
+      }
+    }, Math.max(250, simulationSpeedMs));
+
+    return () => clearTimeout(timer);
+  }, [applySimulationFrame, simulationIndex, simulationRunning, simulationSpeedMs, simulationSteps]);
 
   const analyzeProject = useCallback(async () => {
     const projectPath = prompt('Ingresa la ruta absoluta de la carpeta del proyecto:');
@@ -242,7 +424,12 @@ function AppInner() {
       setNodes(laid);
       nodesRef.current = laid;
       setEdges(styledEdges);
+      edgesRef.current = styledEdges;
       setStructuralChanges([]);
+      setSimulationRunning(false);
+      setSimulationSteps([]);
+      setSimulationIndex(-1);
+      setSelectedFunctionId('');
       setStats(data.stats);
       setFunctions(graph.functions || []);
       setProjectRoot(data.projectRoot || projectPath);
@@ -258,6 +445,7 @@ function AppInner() {
   }, [useAI, fitView]);
 
   const handleFunctionSelect = useCallback((func) => {
+    setSelectedFunctionId(func?.id || '');
     const funcNodes = nodes.filter(n => n.data?.funcId === func.id);
     if (funcNodes.length > 0) {
       const first = funcNodes[0];
@@ -450,6 +638,135 @@ function AppInner() {
       />
 
       <div style={{ flex: 1, position: 'relative' }}>
+        <div style={{
+          position: 'absolute',
+          top: '12px',
+          left: '14px',
+          zIndex: 25,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          background: 'rgba(2, 6, 23, 0.82)',
+          border: '1px solid #334155',
+          borderRadius: '10px',
+          padding: '8px 10px'
+        }}>
+          <button
+            type="button"
+            onClick={startFlowSimulation}
+            disabled={loading || nodes.length === 0}
+            style={{ border: '1px solid #1d4ed8', background: '#1e3a8a', color: '#dbeafe', borderRadius: '6px', padding: '5px 8px', fontSize: '11px', cursor: 'pointer' }}
+          >
+            Simular
+          </button>
+          <button
+            type="button"
+            onClick={() => setSimulationRunning(v => !v)}
+            disabled={!simulationSteps.length}
+            style={{ border: '1px solid #0369a1', background: '#0c4a6e', color: '#cffafe', borderRadius: '6px', padding: '5px 8px', fontSize: '11px', cursor: 'pointer' }}
+          >
+            {simulationRunning ? 'Pausa' : 'Play'}
+          </button>
+          <button
+            type="button"
+            onClick={stepSimulationForward}
+            disabled={!simulationSteps.length || simulationIndex >= simulationSteps.length - 1}
+            style={{ border: '1px solid #475569', background: '#1e293b', color: '#e2e8f0', borderRadius: '6px', padding: '5px 8px', fontSize: '11px', cursor: 'pointer' }}
+          >
+            Paso
+          </button>
+          <button
+            type="button"
+            onClick={resetSimulation}
+            disabled={!simulationSteps.length}
+            style={{ border: '1px solid #7f1d1d', background: '#450a0a', color: '#fecaca', borderRadius: '6px', padding: '5px 8px', fontSize: '11px', cursor: 'pointer' }}
+          >
+            Reset
+          </button>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#94a3b8', fontSize: '10px' }}>
+            Velocidad
+            <input
+              type="range"
+              min="300"
+              max="1800"
+              step="100"
+              value={simulationSpeedMs}
+              onChange={(e) => setSimulationSpeedMs(Number(e.target.value))}
+            />
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#94a3b8', fontSize: '10px' }}>
+            What-if
+            <select
+              value={branchPreference}
+              onChange={(e) => setBranchPreference(e.target.value)}
+              style={{
+                background: '#0f172a',
+                color: '#e2e8f0',
+                border: '1px solid #334155',
+                borderRadius: '5px',
+                fontSize: '10px',
+                padding: '2px 4px'
+              }}
+            >
+              <option value="true">Preferir true</option>
+              <option value="false">Preferir false</option>
+              <option value="control">Preferir control</option>
+            </select>
+          </label>
+          <span style={{ color: '#94a3b8', fontSize: '10px' }}>
+            {simulationSteps.length ? `${Math.max(0, simulationIndex + 1)}/${simulationSteps.length}` : '0/0'}
+          </span>
+          <span style={{ color: '#64748b', fontSize: '10px' }}>
+            {selectedFunctionId ? 'Scope: Funcion seleccionada' : 'Scope: Flujo global'}
+          </span>
+        </div>
+
+        {simulationSteps.length > 0 && (
+          <div style={{
+            position: 'absolute',
+            top: '62px',
+            left: '14px',
+            zIndex: 24,
+            width: '260px',
+            maxHeight: '260px',
+            overflow: 'auto',
+            background: 'rgba(2, 6, 23, 0.9)',
+            border: '1px solid #334155',
+            borderRadius: '10px',
+            padding: '8px'
+          }}>
+            <div style={{ fontSize: '10px', color: '#93c5fd', marginBottom: '6px', fontWeight: 700 }}>
+              Timeline de simulacion
+            </div>
+            {simulationSteps.map((step, idx) => {
+              const node = nodesRef.current.find(n => n.id === step.nodeId);
+              const label = node?.data?.label || step.nodeId;
+              const active = idx === simulationIndex;
+              return (
+                <button
+                  key={`${step.nodeId}_${idx}`}
+                  type="button"
+                  onClick={() => jumpToSimulationStep(idx)}
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    marginBottom: '4px',
+                    border: active ? '1px solid #22d3ee' : '1px solid #334155',
+                    background: active ? 'rgba(8, 145, 178, 0.24)' : '#0f172a',
+                    color: active ? '#cffafe' : '#cbd5e1',
+                    borderRadius: '6px',
+                    padding: '5px 7px',
+                    fontSize: '10px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  #{idx + 1} {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div style={{
           position: 'absolute',
           top: '12px',

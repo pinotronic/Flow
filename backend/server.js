@@ -85,6 +85,80 @@ function buildSnippetAroundLine(content, line, radius = 25) {
   return out.join('\n');
 }
 
+function simulateFlowPath(nodes, edges, startNodeId, maxSteps = 200, branchPreference = 'true') {
+  const nodeIds = new Set((nodes || []).map(n => n.id));
+  const safeEdges = (edges || []).filter(e => nodeIds.has(e.source) && nodeIds.has(e.target));
+
+  const outgoing = new Map();
+  const incomingCount = new Map();
+  for (const n of nodes || []) {
+    outgoing.set(n.id, []);
+    incomingCount.set(n.id, 0);
+  }
+  for (const e of safeEdges) {
+    const list = outgoing.get(e.source) || [];
+    list.push(e);
+    outgoing.set(e.source, list);
+    incomingCount.set(e.target, (incomingCount.get(e.target) || 0) + 1);
+  }
+
+  const preferredEntries = (nodes || []).filter(n => n.type === 'entry').map(n => n.id);
+  const fallbackEntries = (nodes || []).filter(n => (incomingCount.get(n.id) || 0) === 0).map(n => n.id);
+  const chosenStart = startNodeId && nodeIds.has(startNodeId)
+    ? startNodeId
+    : (preferredEntries[0] || fallbackEntries[0] || ((nodes || [])[0] && nodes[0].id));
+
+  if (!chosenStart) return [];
+
+  const visitBudget = new Map();
+  const path = [];
+  let current = chosenStart;
+
+  for (let step = 0; step < maxSteps && current; step++) {
+    const budget = visitBudget.get(current) || 0;
+    if (budget >= 2) break;
+    visitBudget.set(current, budget + 1);
+
+    path.push({ nodeId: current, viaEdgeId: path.length > 0 ? path[path.length - 1].nextEdgeId || null : null });
+
+    const outs = outgoing.get(current) || [];
+    if (outs.length === 0) break;
+
+    // Deterministic choice with optional branch preference for what-if simulation.
+    const ranked = [...outs].sort((a, b) => {
+      const typeA = String(a.data?.edgeType || '').toLowerCase();
+      const typeB = String(b.data?.edgeType || '').toLowerCase();
+
+      const pref = String(branchPreference || 'true').toLowerCase();
+      const primary = pref === 'false'
+        ? ['false', 'control', 'true', 'loop-back']
+        : pref === 'control'
+          ? ['control', 'true', 'false', 'loop-back']
+          : ['true', 'control', 'false', 'loop-back'];
+
+      const rankOf = (t) => {
+        const idx = primary.indexOf(t);
+        return idx === -1 ? 99 : idx + 1;
+      };
+
+      const ra = rankOf(typeA);
+      const rb = rankOf(typeB);
+      return ra - rb;
+    });
+
+    const nextEdge = ranked[0];
+    path[path.length - 1].nextEdgeId = nextEdge.id;
+    current = nextEdge.target;
+  }
+
+  return path.map((p, idx) => ({
+    index: idx,
+    nodeId: p.nodeId,
+    edgeId: p.viaEdgeId || null,
+    nextEdgeId: p.nextEdgeId || null
+  }));
+}
+
 async function buildGraphForFile(absoluteFilePath, projectRoot, useAI = false, options = {}) {
   const rawExt = options.ext || path.extname(absoluteFilePath).slice(1).toLowerCase();
   const ext = rawExt === 'inc' || rawExt === 'phtml' ? 'php' : rawExt;
@@ -375,6 +449,40 @@ app.post('/ai/suggest', async (req, res) => {
     ];
 
     return res.json({ success: true, language, suggestions: fallback, fallback: true });
+  }
+});
+
+// POST /simulate-flow - compute static flow playback path for current graph
+app.post('/simulate-flow', async (req, res) => {
+  const {
+    nodes = [],
+    edges = [],
+    startNodeId = null,
+    maxSteps = 120,
+    branchPreference = 'true'
+  } = req.body || {};
+
+  if (!Array.isArray(nodes) || !Array.isArray(edges)) {
+    return res.status(400).json({ error: 'nodes and edges arrays are required' });
+  }
+
+  try {
+    const steps = simulateFlowPath(
+      nodes,
+      edges,
+      startNodeId,
+      Math.max(10, Math.min(Number(maxSteps) || 120, 500)),
+      branchPreference
+    );
+    return res.json({
+      success: true,
+      steps,
+      totalSteps: steps.length,
+      startNodeId: steps[0]?.nodeId || null,
+      branchPreference
+    });
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
   }
 });
 

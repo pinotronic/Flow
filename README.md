@@ -95,6 +95,20 @@ Se anadieron mejoras para proyectos PHP antiguos:
 - Las sugerencias se ordenan automaticamente por prioridad (impacto/riesgo).
 - La aplicacion final del cambio reutiliza el flujo seguro de validacion antes de guardar.
 
+### Fase 2: Simulacion de Flujo (Playback)
+
+- Endpoint backend: `POST /api/simulate-flow`
+- Controles en canvas: `Simular`, `Play/Pausa`, `Paso`, `Reset` y slider de velocidad.
+- La simulacion realiza un recorrido estatico determinista sobre el grafo actual.
+- Se resalta:
+  - nodo activo (cian)
+  - camino visitado (naranja)
+  - arista activa del siguiente salto
+- Si hay nodo seleccionado, la simulacion inicia desde ese nodo; en caso contrario, inicia desde un nodo de entrada.
+- Si seleccionas una funcion desde la barra lateral, la simulacion puede ejecutarse sobre esa funcion (scope por funcion).
+- Incluye timeline clickeable para saltar manualmente a cualquier paso del recorrido.
+- Incluye modo `What-if` para preferir ramas `true`, `false` o `control` durante la simulacion.
+
 ## Validacion Antes de Guardar
 
 El flujo de guardado sigue este orden:

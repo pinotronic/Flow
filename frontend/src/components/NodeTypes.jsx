@@ -34,6 +34,8 @@ function BaseNode({ data, type }) {
     : (Number(data?.sourceMap?.startLine) > 0 ? Number(data.sourceMap.startLine) : 1);
   const hasValidationError = Boolean(data.validationError);
   const isOrphaned = Boolean(data.orphaned);
+  const isSimulationActive = Boolean(data.simulationActive);
+  const isSimulationVisited = Boolean(data.simulationVisited);
   const mergedStyle = hasValidationError
     ? {
       ...style,
@@ -49,7 +51,19 @@ function BaseNode({ data, type }) {
         opacity: 0.75,
         boxShadow: '0 0 0 1px rgba(107, 114, 128, 0.5)'
       }
-      : style;
+      : isSimulationActive
+        ? {
+          ...style,
+          borderColor: '#22d3ee',
+          boxShadow: '0 0 0 1px #22d3ee, 0 0 20px rgba(34, 211, 238, 0.6)'
+        }
+        : isSimulationVisited
+          ? {
+            ...style,
+            borderColor: '#f59e0b',
+            boxShadow: '0 0 0 1px rgba(245, 158, 11, 0.7), 0 0 12px rgba(245, 158, 11, 0.35)'
+          }
+          : style;
 
   return (
     <div style={mergedStyle} title={hasValidationError ? data.validationError : `${data.file}:${resolvedLine}`}>
@@ -66,6 +80,11 @@ function BaseNode({ data, type }) {
       {isOrphaned && !hasValidationError && (
         <div style={{ marginTop: '4px', fontSize: '9px', color: '#d1d5db' }}>
           Orphaned / unreachable
+        </div>
+      )}
+      {isSimulationActive && (
+        <div style={{ marginTop: '4px', fontSize: '9px', color: '#67e8f9' }}>
+          Paso activo de simulacion
         </div>
       )}
       {data.file && (
