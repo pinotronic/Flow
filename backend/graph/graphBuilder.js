@@ -40,6 +40,7 @@ function buildReactFlowGraph(ir, aiResults) {
             label: node.label,
             file: node.file || func.file,
             line: node.line || 0,
+            sourceMap: node.sourceMap || null,
             function: func.name,
             funcId: func.id
           },
@@ -68,6 +69,14 @@ function buildReactFlowGraph(ir, aiResults) {
             label: node.label,
             file: node.file,
             line: node.span ? node.span.startLine : 0,
+            sourceMap: node.span
+              ? {
+                startLine: node.span.startLine,
+                endLine: node.span.endLine,
+                startColumn: node.span.startColumn || 1,
+                endColumn: node.span.endColumn || 1
+              }
+              : null,
             function: func.name,
             funcId: func.id
           },

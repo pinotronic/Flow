@@ -6,9 +6,35 @@ const logger = require('../utils/logger');
 
 const config = require('../../config/config.json');
 const systemPrompt = fs.readFileSync(path.join(__dirname, '..', '..', 'prompts', 'system_prompt.md'), 'utf8');
+const codeRefinerPrompt = fs.readFileSync(path.join(__dirname, '..', '..', 'prompts', 'code_refiner_prompt.md'), 'utf8');
+const structuralRefactorPrompt = fs.readFileSync(path.join(__dirname, '..', '..', 'prompts', 'structural_refactor_prompt.md'), 'utf8');
 
 function buildUserPrompt(funcIR) {
   return `Analyze this function IR and produce the enriched graph JSON:\n\n${JSON.stringify(funcIR, null, 2)}`;
+}
+
+function buildRefinerPrompt(payload) {
+  return [
+    'Apply the requested changes to the original source code using the graph JSON and source maps.',
+    `Change instructions: ${payload.changeInstructions || 'No extra instruction provided.'}`,
+    'React Flow payload:',
+    JSON.stringify(payload.graph || {}, null, 2),
+    'Original source code:',
+    payload.originalCode || ''
+  ].join('\n\n');
+}
+
+function buildStructuralPrompt(payload) {
+  return [
+    `Language: ${payload.language || 'unknown'}`,
+    `Change instructions: ${payload.changeInstructions || 'No extra instruction provided.'}`,
+    'Structural graph operations:',
+    JSON.stringify(payload.structuralChanges || [], null, 2),
+    'Updated graph snapshot:',
+    JSON.stringify(payload.graph || {}, null, 2),
+    'Original source code:',
+    payload.originalCode || ''
+  ].join('\n\n');
 }
 
 async function callOllama(funcIR) {
@@ -40,6 +66,80 @@ async function callOpenAI(funcIR) {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: buildUserPrompt(funcIR) }
+    ],
+    temperature: 0.1,
+    response_format: { type: 'json_object' }
+  });
+
+  return response.choices[0].message.content;
+}
+
+async function callOllamaRefiner(payload) {
+  const req = {
+    model: config.ollamaModel,
+    prompt: `${codeRefinerPrompt}\n\n${buildRefinerPrompt(payload)}`,
+    stream: false,
+    options: { temperature: 0.1 }
+  };
+
+  const res = await fetch(`${config.ollamaUrl}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    timeout: 60000
+  });
+
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
+  const data = await res.json();
+  return data.response;
+}
+
+async function callOpenAIRefiner(payload) {
+  const { OpenAI } = require('openai');
+  const client = new OpenAI({ apiKey: config.openaiApiKey });
+
+  const response = await client.chat.completions.create({
+    model: config.openaiModel,
+    messages: [
+      { role: 'system', content: codeRefinerPrompt },
+      { role: 'user', content: buildRefinerPrompt(payload) }
+    ],
+    temperature: 0.1,
+    response_format: { type: 'json_object' }
+  });
+
+  return response.choices[0].message.content;
+}
+
+async function callOllamaStructural(payload) {
+  const req = {
+    model: config.ollamaModel,
+    prompt: `${structuralRefactorPrompt}\n\n${buildStructuralPrompt(payload)}`,
+    stream: false,
+    options: { temperature: 0.1 }
+  };
+
+  const res = await fetch(`${config.ollamaUrl}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    timeout: 60000
+  });
+
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
+  const data = await res.json();
+  return data.response;
+}
+
+async function callOpenAIStructural(payload) {
+  const { OpenAI } = require('openai');
+  const client = new OpenAI({ apiKey: config.openaiApiKey });
+
+  const response = await client.chat.completions.create({
+    model: config.openaiModel,
+    messages: [
+      { role: 'system', content: structuralRefactorPrompt },
+      { role: 'user', content: buildStructuralPrompt(payload) }
     ],
     temperature: 0.1,
     response_format: { type: 'json_object' }
@@ -128,4 +228,47 @@ async function analyzeFunction(funcIR) {
   }
 }
 
-module.exports = { analyzeFunction };
+async function refineCodeWithAI(payload) {
+  let rawResponse;
+  if (config.aiProvider === 'ollama') {
+    rawResponse = await callOllamaRefiner(payload);
+  } else if (config.aiProvider === 'openai') {
+    rawResponse = await callOpenAIRefiner(payload);
+  } else {
+    throw new Error(`Unknown AI provider: ${config.aiProvider}`);
+  }
+
+  const parsed = extractJSON(rawResponse);
+  if (!parsed || typeof parsed.updatedCode !== 'string') {
+    throw new Error('Refiner response missing updatedCode');
+  }
+
+  return {
+    updatedCode: parsed.updatedCode,
+    summary: parsed.summary || ''
+  };
+}
+
+async function refactorStructureWithAI(payload) {
+  let rawResponse;
+  if (config.aiProvider === 'ollama') {
+    rawResponse = await callOllamaStructural(payload);
+  } else if (config.aiProvider === 'openai') {
+    rawResponse = await callOpenAIStructural(payload);
+  } else {
+    throw new Error(`Unknown AI provider: ${config.aiProvider}`);
+  }
+
+  const parsed = extractJSON(rawResponse);
+  if (!parsed || typeof parsed.updatedCode !== 'string') {
+    throw new Error('Structural refactor response missing updatedCode');
+  }
+
+  return {
+    updatedCode: parsed.updatedCode,
+    summary: parsed.summary || '',
+    warnings: Array.isArray(parsed.warnings) ? parsed.warnings : []
+  };
+}
+
+module.exports = { analyzeFunction, refineCodeWithAI, refactorStructureWithAI };

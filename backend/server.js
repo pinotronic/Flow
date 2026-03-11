@@ -6,14 +6,123 @@ const { scanProject } = require('./parser/fileScanner');
 const { parseFile } = require('./parser/treeParser');
 const { buildIR } = require('./ir/irBuilder');
 const { resolveCallReferences } = require('./ir/crossFileResolver');
-const { analyzeFunction } = require('./ai/aiProvider');
+const { analyzeFunction, refineCodeWithAI, refactorStructureWithAI } = require('./ai/aiProvider');
 const { buildReactFlowGraph } = require('./graph/graphBuilder');
+const { appendLocalHistory, createBackup, restoreLatestBackup, runValidation, tryAutoCommit, rollbackWithGitCheckout } = require('./codegen/updateEngine');
 const cache = require('./ai/aiCache');
 const logger = require('./utils/logger');
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
+
+function resolveTargetPath(requestedPath, root) {
+  const rootPath = root ? path.resolve(String(root)) : null;
+  const isAbsolute = path.isAbsolute(String(requestedPath));
+  const resolvedPath = isAbsolute
+    ? path.resolve(String(requestedPath))
+    : rootPath
+      ? path.resolve(rootPath, String(requestedPath))
+      : path.resolve(String(requestedPath));
+
+  if (rootPath) {
+    const withinRoot = resolvedPath === rootPath || resolvedPath.startsWith(rootPath + path.sep);
+    if (!withinRoot) {
+      throw new Error('Path is outside of analyzed project root');
+    }
+  }
+
+  return { resolvedPath, rootPath };
+}
+
+function detectLanguageFromFile(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.rs') return 'rust';
+  if (ext === '.cs') return 'csharp';
+  if (ext === '.ts' || ext === '.tsx') return 'typescript';
+  if (ext === '.js' || ext === '.jsx') return 'javascript';
+  if (ext === '.py') return 'python';
+  if (ext === '.php') return 'php';
+  return 'unknown';
+}
+
+function buildSimpleDiff(beforeContent, afterContent) {
+  const beforeLines = String(beforeContent || '').split('\n');
+  const afterLines = String(afterContent || '').split('\n');
+  const max = Math.max(beforeLines.length, afterLines.length);
+  const out = [];
+
+  for (let i = 0; i < max; i++) {
+    const a = beforeLines[i];
+    const b = afterLines[i];
+    if (a === b) {
+      out.push(`  ${a === undefined ? '' : a}`);
+      continue;
+    }
+    if (a !== undefined) out.push(`- ${a}`);
+    if (b !== undefined) out.push(`+ ${b}`);
+  }
+
+  return out.join('\n');
+}
+
+async function buildGraphForFile(absoluteFilePath, projectRoot, useAI = false, options = {}) {
+  const ext = options.ext || path.extname(absoluteFilePath).slice(1).toLowerCase();
+  const relativePath = options.relativePath || (projectRoot
+    ? path.relative(projectRoot, absoluteFilePath)
+    : absoluteFilePath);
+
+  const parsed = parseFile({
+    path: absoluteFilePath,
+    relativePath,
+    ext
+  });
+
+  if (!parsed) {
+    return { graph: { nodes: [], edges: [], functions: [], files: [] }, sourceMap: {} };
+  }
+
+  let ir = buildIR([parsed]);
+  ir = resolveCallReferences(ir);
+
+  let aiResults = [];
+  if (useAI && ir.functions.length > 0) {
+    const aiPromises = ir.functions.map(async func => {
+      const funcNodes = ir.nodes.filter(n => n.function === func.name && n.file === func.file);
+      if (funcNodes.length === 0) return null;
+
+      const funcIR = {
+        function: func.name,
+        file: func.file,
+        nodes: funcNodes,
+        edges: ir.edges.filter(e => {
+          const ids = new Set(funcNodes.map(n => n.id));
+          return ids.has(e.source) || ids.has(e.target);
+        })
+      };
+
+      const result = await analyzeFunction(funcIR);
+      return result ? { funcId: func.id, data: result } : null;
+    });
+
+    aiResults = (await Promise.allSettled(aiPromises))
+      .filter(r => r.status === 'fulfilled' && r.value)
+      .map(r => r.value);
+  }
+
+  const graph = buildReactFlowGraph(ir, aiResults);
+  const sourceMap = {};
+  for (const node of graph.nodes) {
+    sourceMap[node.id] = node.data?.sourceMap || {
+      startLine: node.data?.line || 0,
+      endLine: node.data?.line || 0,
+      startColumn: 1,
+      endColumn: 1
+    };
+  }
+
+  return { graph, sourceMap };
+}
 
 // POST /analyze — analyze a project folder
 app.post('/analyze', async (req, res) => {
@@ -112,19 +221,11 @@ app.get('/file', (req, res) => {
   const { path: requestedPath, root } = req.query;
   if (!requestedPath) return res.status(400).json({ error: 'path required' });
 
-  const rootPath = root ? path.resolve(String(root)) : null;
-  const isAbsolute = path.isAbsolute(String(requestedPath));
-  const resolvedPath = isAbsolute
-    ? path.resolve(String(requestedPath))
-    : rootPath
-      ? path.resolve(rootPath, String(requestedPath))
-      : path.resolve(String(requestedPath));
-
-  if (rootPath) {
-    const withinRoot = resolvedPath === rootPath || resolvedPath.startsWith(rootPath + path.sep);
-    if (!withinRoot) {
-      return res.status(403).json({ error: 'Path is outside of analyzed project root' });
-    }
+  let resolvedPath;
+  try {
+    ({ resolvedPath } = resolveTargetPath(requestedPath, root));
+  } catch (e) {
+    return res.status(403).json({ error: e.message });
   }
 
   try {
@@ -132,6 +233,226 @@ app.get('/file', (req, res) => {
     res.json({ content, path: resolvedPath });
   } catch (e) {
     res.status(404).json({ error: `Cannot read file: ${e.message}` });
+  }
+});
+
+// POST /sync-code — parse current editor code and return refreshed graph without writing to disk
+app.post('/sync-code', async (req, res) => {
+  const { projectRoot, filePath, content } = req.body;
+
+  if (!projectRoot || !filePath || typeof content !== 'string') {
+    return res.status(400).json({ error: 'projectRoot, filePath and content are required' });
+  }
+
+  let resolved;
+  try {
+    resolved = resolveTargetPath(filePath, projectRoot);
+  } catch (e) {
+    return res.status(403).json({ error: e.message });
+  }
+
+  const tempPath = `${resolved.resolvedPath}.codeviz.tmp`;
+  try {
+    fs.writeFileSync(tempPath, content, 'utf8');
+    const originalRelativePath = path.relative(resolved.rootPath || projectRoot, resolved.resolvedPath);
+    const originalExt = path.extname(resolved.resolvedPath).slice(1).toLowerCase();
+    const { graph, sourceMap } = await buildGraphForFile(tempPath, resolved.rootPath || projectRoot, false, {
+      ext: originalExt,
+      relativePath: originalRelativePath
+    });
+
+    for (const node of graph.nodes) {
+      node.data.file = path.relative(resolved.rootPath || projectRoot, resolved.resolvedPath);
+    }
+
+    res.json({
+      success: true,
+      graph,
+      sourceMap
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  } finally {
+    if (fs.existsSync(tempPath)) {
+      try { fs.unlinkSync(tempPath); } catch {}
+    }
+  }
+});
+
+// POST /update-code — LLM-assisted reverse editing + validation + history
+app.post('/update-code', async (req, res) => {
+  const {
+    projectRoot,
+    filePath,
+    graph,
+    structuralChanges = [],
+    isStructuralEdit = false,
+    dryRun = false,
+    originalCode,
+    updatedCode,
+    proposedCode,
+    changeInstructions,
+    useAIRefiner = true,
+    autoCommit = false
+  } = req.body;
+
+  if (!projectRoot || !filePath) {
+    return res.status(400).json({ error: 'projectRoot and filePath are required' });
+  }
+
+  let resolved;
+  try {
+    resolved = resolveTargetPath(filePath, projectRoot);
+  } catch (e) {
+    return res.status(403).json({ error: e.message });
+  }
+
+  if (!fs.existsSync(resolved.resolvedPath)) {
+    return res.status(404).json({ error: `File not found: ${resolved.resolvedPath}` });
+  }
+
+  try {
+    const beforeContent = typeof originalCode === 'string'
+      ? originalCode
+      : fs.readFileSync(resolved.resolvedPath, 'utf8');
+
+    const startedAt = Date.now();
+    let nextCode = typeof proposedCode === 'string'
+      ? proposedCode
+      : (typeof updatedCode === 'string' ? updatedCode : beforeContent);
+    let refinerSummary = '';
+    let warnings = [];
+    const language = detectLanguageFromFile(resolved.resolvedPath);
+
+    if (!proposedCode && useAIRefiner) {
+      if (isStructuralEdit && structuralChanges.length > 0) {
+        const structuralResult = await refactorStructureWithAI({
+          graph,
+          originalCode: beforeContent,
+          changeInstructions,
+          structuralChanges,
+          language
+        });
+        nextCode = structuralResult.updatedCode;
+        refinerSummary = structuralResult.summary || '';
+        warnings = structuralResult.warnings || [];
+      } else {
+        const refineResult = await refineCodeWithAI({
+          graph,
+          originalCode: beforeContent,
+          changeInstructions
+        });
+        nextCode = refineResult.updatedCode;
+        refinerSummary = refineResult.summary || '';
+      }
+    }
+
+    if (typeof nextCode !== 'string' || nextCode.length === 0) {
+      throw new Error('Generated code is empty');
+    }
+
+    if (dryRun) {
+      return res.json({
+        success: true,
+        dryRun: true,
+        path: resolved.resolvedPath,
+        language,
+        code: nextCode,
+        refinerSummary,
+        warnings,
+        diff: buildSimpleDiff(beforeContent, nextCode)
+      });
+    }
+
+    const backupPath = createBackup(resolved.resolvedPath);
+    const originalExt = path.extname(resolved.resolvedPath);
+    const tempPath = `${resolved.resolvedPath}.temp${originalExt}`;
+    fs.writeFileSync(tempPath, nextCode, 'utf8');
+
+    // Python syntax can be validated directly from temp file.
+    // Project-wide compilers (cargo/tsc/dotnet) require staged file content in place.
+    if (language !== 'python') {
+      fs.copyFileSync(tempPath, resolved.resolvedPath);
+    }
+
+    const validationTarget = language === 'python' ? tempPath : resolved.resolvedPath;
+    const validation = await runValidation(validationTarget, resolved.rootPath || projectRoot);
+    if (!validation.ok) {
+      if (fs.existsSync(tempPath)) {
+        try { fs.unlinkSync(tempPath); } catch {}
+      }
+
+      let rollback = { ok: false, reason: 'Not attempted' };
+      if (isStructuralEdit) {
+        rollback = await rollbackWithGitCheckout(resolved.rootPath || projectRoot, resolved.resolvedPath);
+      }
+      if (!rollback.ok) {
+        fs.writeFileSync(resolved.resolvedPath, beforeContent, 'utf8');
+        rollback = { ok: true, reason: 'Original file preserved (temp validation failed)' };
+      }
+
+      return res.status(422).json({
+        success: false,
+        error: 'Validation failed. Original file was preserved.',
+        validation,
+        backupPath,
+        rollback
+      });
+    }
+
+    fs.copyFileSync(tempPath, resolved.resolvedPath);
+    if (fs.existsSync(tempPath)) {
+      try { fs.unlinkSync(tempPath); } catch {}
+    }
+
+    const historyPath = appendLocalHistory(
+      resolved.rootPath || projectRoot,
+      resolved.resolvedPath,
+      beforeContent,
+      nextCode,
+      {
+        changeInstructions: changeInstructions || '',
+        refinerSummary
+      }
+    );
+
+    let gitResult = { committed: false, reason: 'Auto-commit disabled' };
+    if (autoCommit) {
+      gitResult = await tryAutoCommit(
+        resolved.rootPath || projectRoot,
+        resolved.resolvedPath,
+        `chore(codeviz): update ${path.basename(resolved.resolvedPath)} from node map`
+      );
+    }
+
+    const { graph: refreshedGraph, sourceMap } = await buildGraphForFile(
+      resolved.resolvedPath,
+      resolved.rootPath || projectRoot,
+      false
+    );
+
+    const latencyMs = Date.now() - startedAt;
+    res.json({
+      success: true,
+      path: resolved.resolvedPath,
+      language,
+      code: nextCode,
+      refinerSummary,
+      warnings,
+      sourceMap,
+      graph: refreshedGraph,
+      validation,
+      backupPath,
+      historyPath,
+      git: gitResult,
+      perf: {
+        latencyMs,
+        withinTarget: latencyMs <= 3000
+      }
+    });
+  } catch (e) {
+    logger.error(`Update failed: ${e.message}`);
+    res.status(500).json({ error: e.message });
   }
 });
 
@@ -144,6 +465,36 @@ app.delete('/cache', (req, res) => {
 // GET /health
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// POST /rollback — restore latest shadow backup from .mapper_backups
+app.post('/rollback', (req, res) => {
+  const { projectRoot, filePath } = req.body;
+  if (!projectRoot || !filePath) {
+    return res.status(400).json({ error: 'projectRoot and filePath are required' });
+  }
+
+  let resolved;
+  try {
+    resolved = resolveTargetPath(filePath, projectRoot);
+  } catch (e) {
+    return res.status(403).json({ error: e.message });
+  }
+
+  try {
+    const restore = restoreLatestBackup(resolved.resolvedPath);
+    if (!restore.ok) {
+      return res.status(404).json({ success: false, error: restore.reason });
+    }
+
+    return res.json({
+      success: true,
+      path: resolved.resolvedPath,
+      backupPath: restore.backupPath
+    });
+  } catch (e) {
+    return res.status(500).json({ success: false, error: e.message });
+  }
 });
 
 const PORT = process.env.PORT || 3001;

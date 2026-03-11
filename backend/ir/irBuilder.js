@@ -26,7 +26,12 @@ function buildIR(parsedFiles) {
         file: parsed.file,
         function: func.name,
         label: `${func.name} (entry)`,
-        span: { startLine: func.startLine, endLine: func.startLine }
+        span: {
+          startLine: func.startLine,
+          endLine: func.startLine,
+          startColumn: 1,
+          endColumn: 1
+        }
       });
 
       // Convert AST nodes to IR nodes
@@ -37,7 +42,12 @@ function buildIR(parsedFiles) {
         file: parsed.file,
         function: func.name,
         label: n.label,
-        span: { startLine: n.startLine, endLine: n.endLine }
+        span: {
+          startLine: n.startLine,
+          endLine: n.endLine,
+          startColumn: n.startColumn || 1,
+          endColumn: n.endColumn || 1
+        }
       }));
 
       ir.nodes.push(...irNodes);

@@ -29,16 +29,48 @@ const styles = {
 
 function BaseNode({ data, type }) {
   const style = styles[type] || styles.state;
+  const resolvedLine = Number(data?.line) > 0
+    ? Number(data.line)
+    : (Number(data?.sourceMap?.startLine) > 0 ? Number(data.sourceMap.startLine) : 1);
+  const hasValidationError = Boolean(data.validationError);
+  const isOrphaned = Boolean(data.orphaned);
+  const mergedStyle = hasValidationError
+    ? {
+      ...style,
+      borderColor: '#ef4444',
+      boxShadow: '0 0 0 1px #ef4444, 0 0 18px rgba(239, 68, 68, 0.5)'
+    }
+    : isOrphaned
+      ? {
+        ...style,
+        background: '#2b2f36',
+        borderColor: '#6b7280',
+        color: '#9ca3af',
+        opacity: 0.75,
+        boxShadow: '0 0 0 1px rgba(107, 114, 128, 0.5)'
+      }
+      : style;
+
   return (
-    <div style={style} title={`${data.file}:${data.line}`}>
+    <div style={mergedStyle} title={hasValidationError ? data.validationError : `${data.file}:${resolvedLine}`}>
       <Handle type="target" position={Position.Top} style={{ background: '#555' }} />
       <div style={{ fontWeight: 'bold', marginBottom: '2px', fontSize: '10px', opacity: 0.7 }}>
         {type.toUpperCase()}
       </div>
       <div>{data.label}</div>
+      {hasValidationError && (
+        <div style={{ marginTop: '4px', fontSize: '9px', color: '#fca5a5' }}>
+          Validation error
+        </div>
+      )}
+      {isOrphaned && !hasValidationError && (
+        <div style={{ marginTop: '4px', fontSize: '9px', color: '#d1d5db' }}>
+          Orphaned / unreachable
+        </div>
+      )}
       {data.file && (
         <div style={{ fontSize: '9px', opacity: 0.5, marginTop: '3px' }}>
-          {data.file.split('/').pop()}:{data.line}
+          {data.file.split('/').pop()}:{resolvedLine}
         </div>
       )}
       <Handle type="source" position={Position.Bottom} style={{ background: '#555' }} />
