@@ -109,6 +109,8 @@ Se anadieron mejoras para proyectos PHP antiguos:
 - Incluye timeline clickeable para saltar manualmente a cualquier paso del recorrido.
 - Incluye modo `What-if` para preferir ramas `true`, `false` o `control` durante la simulacion.
 - Incluye modo `Traza real` para ejecutar tests y mapear eventos runtime al grafo.
+- Permite exportar la sesion de simulacion/timeline a JSON para compartirla.
+- Timeline con filtros por texto, archivo y variable de estado.
 
 #### Formato de eventos runtime (`CODEVIZ_TRACE`)
 

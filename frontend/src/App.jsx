@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useEffect } from 'react';
+import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import Sidebar from './components/Sidebar';
@@ -44,6 +44,9 @@ function AppInner() {
   const [traceCommand, setTraceCommand] = useState('');
   const [simulationSource, setSimulationSource] = useState('static');
   const [runtimeInfo, setRuntimeInfo] = useState(null);
+  const [timelineFileFilter, setTimelineFileFilter] = useState('');
+  const [timelineVariableFilter, setTimelineVariableFilter] = useState('');
+  const [timelineSearch, setTimelineSearch] = useState('');
   const nodesRef = useRef([]);
   const edgesRef = useRef([]);
   const { fitView, setCenter } = useReactFlow();
@@ -453,6 +456,90 @@ function AppInner() {
     clearSimulationOverlay();
   }, [clearSimulationOverlay]);
 
+  const timelineItems = useMemo(() => {
+    const fileFilter = timelineFileFilter.trim().toLowerCase();
+    const varFilter = timelineVariableFilter.trim();
+    const search = timelineSearch.trim().toLowerCase();
+
+    return simulationSteps
+      .map((step, idx) => {
+        const node = nodesRef.current.find(n => n.id === step.nodeId);
+        const file = String(node?.data?.file || '');
+        const label = String(node?.data?.label || step.nodeId);
+        const func = String(node?.data?.function || '');
+        const message = String(step.traceMessage || '');
+        const state = step.state && typeof step.state === 'object' ? step.state : {};
+
+        return {
+          idx,
+          step,
+          file,
+          label,
+          functionName: func,
+          message,
+          state
+        };
+      })
+      .filter(item => {
+        if (selectedFunctionId) {
+          const node = nodesRef.current.find(n => n.id === item.step.nodeId);
+          if (node?.data?.funcId !== selectedFunctionId) return false;
+        }
+
+        if (fileFilter && !item.file.toLowerCase().includes(fileFilter)) return false;
+        if (varFilter && !(varFilter in item.state)) return false;
+
+        if (search) {
+          const hay = `${item.label} ${item.message} ${item.file} ${item.functionName}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+
+        return true;
+      });
+  }, [selectedFunctionId, simulationSteps, timelineFileFilter, timelineSearch, timelineVariableFilter]);
+
+  const exportSimulationJson = useCallback(() => {
+    if (!simulationSteps.length) return;
+
+    const enrichedSteps = simulationSteps.map((step, idx) => {
+      const node = nodesRef.current.find(n => n.id === step.nodeId);
+      return {
+        index: idx,
+        nodeId: step.nodeId,
+        label: node?.data?.label || step.nodeId,
+        file: node?.data?.file || '',
+        function: node?.data?.function || '',
+        edgeId: step.edgeId || null,
+        nextEdgeId: step.nextEdgeId || null,
+        traceMessage: step.traceMessage || '',
+        state: step.state && typeof step.state === 'object' ? step.state : {}
+      };
+    });
+
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      projectRoot,
+      simulation: {
+        source: simulationSource,
+        branchPreference,
+        selectedFunctionId: selectedFunctionId || null,
+        speedMs: simulationSpeedMs,
+        runtimeInfo: runtimeInfo || null
+      },
+      steps: enrichedSteps
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `codeviz-trace-${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, [branchPreference, projectRoot, runtimeInfo, selectedFunctionId, simulationSource, simulationSpeedMs, simulationSteps]);
+
   useEffect(() => {
     if (!simulationRunning || !simulationSteps.length) return;
     if (simulationIndex >= simulationSteps.length - 1) {
@@ -776,6 +863,14 @@ function AppInner() {
           >
             Reset
           </button>
+          <button
+            type="button"
+            onClick={exportSimulationJson}
+            disabled={!simulationSteps.length}
+            style={{ border: '1px solid #047857', background: '#065f46', color: '#d1fae5', borderRadius: '6px', padding: '5px 8px', fontSize: '11px', cursor: 'pointer' }}
+          >
+            Exportar JSON
+          </button>
           <label style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#94a3b8', fontSize: '10px' }}>
             Velocidad
             <input
@@ -870,9 +965,31 @@ function AppInner() {
             <div style={{ fontSize: '10px', color: '#93c5fd', marginBottom: '6px', fontWeight: 700 }}>
               Timeline de simulacion
             </div>
-            {simulationSteps.map((step, idx) => {
-              const node = nodesRef.current.find(n => n.id === step.nodeId);
-              const label = node?.data?.label || step.nodeId;
+            <input
+              type="text"
+              value={timelineSearch}
+              onChange={(e) => setTimelineSearch(e.target.value)}
+              placeholder="Buscar en timeline"
+              style={{ width: '100%', marginBottom: '5px', background: '#0f172a', color: '#e2e8f0', border: '1px solid #334155', borderRadius: '5px', padding: '4px 6px', fontSize: '10px' }}
+            />
+            <input
+              type="text"
+              value={timelineFileFilter}
+              onChange={(e) => setTimelineFileFilter(e.target.value)}
+              placeholder="Filtro por archivo"
+              style={{ width: '100%', marginBottom: '5px', background: '#0f172a', color: '#e2e8f0', border: '1px solid #334155', borderRadius: '5px', padding: '4px 6px', fontSize: '10px' }}
+            />
+            <input
+              type="text"
+              value={timelineVariableFilter}
+              onChange={(e) => setTimelineVariableFilter(e.target.value)}
+              placeholder="Variable (ej. userId)"
+              style={{ width: '100%', marginBottom: '6px', background: '#0f172a', color: '#e2e8f0', border: '1px solid #334155', borderRadius: '5px', padding: '4px 6px', fontSize: '10px' }}
+            />
+            <div style={{ fontSize: '10px', color: '#64748b', marginBottom: '6px' }}>
+              Mostrando {timelineItems.length} de {simulationSteps.length}
+            </div>
+            {timelineItems.map(({ step, idx, label }) => {
               const active = idx === simulationIndex;
               return (
                 <button
