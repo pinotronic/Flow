@@ -7,6 +7,7 @@ import { rust } from '@codemirror/lang-rust';
 import { php } from '@codemirror/lang-php';
 import { StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView } from '@codemirror/view';
+import { autocompletion } from '@codemirror/autocomplete';
 
 const setFlashLineEffect = StateEffect.define();
 const clearFlashLineEffect = StateEffect.define();
@@ -117,15 +118,62 @@ export default function CodeViewer({
   const [suggestionError, setSuggestionError] = useState('');
   const [activeSuggestionId, setActiveSuggestionId] = useState('');
   const [applySuggestionDirect, setApplySuggestionDirect] = useState(false);
+  const [aiAutocompleteEnabled, setAiAutocompleteEnabled] = useState(true);
   const editorViewRef = useRef(null);
   const flashTimerRef = useRef(null);
 
   const isDirty = content !== originalContent;
   const hasStructuralChanges = Array.isArray(structuralChanges) && structuralChanges.length > 0;
+  const aiCompletionSource = useMemo(() => {
+    return async (context) => {
+      if (!aiAutocompleteEnabled || !file || !projectRoot) return null;
+
+      const word = context.matchBefore(/[\w$]+/);
+      if (!context.explicit && (!word || word.text.length < 3)) return null;
+
+      const from = word ? word.from : context.pos;
+      const prefix = word ? word.text : '';
+
+      try {
+        const res = await fetch('/api/ai/completion', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectRoot,
+            filePath: file,
+            content,
+            cursorOffset: context.pos,
+            prefix,
+            maxItems: 6
+          })
+        });
+
+        const data = await res.json();
+        if (!res.ok || !data.success) return null;
+
+        const options = (Array.isArray(data.suggestions) ? data.suggestions : []).map(s => ({
+          label: s.label,
+          type: s.type || 'variable',
+          detail: s.detail || (data.source === 'ai' ? 'IA' : 'Local'),
+          apply: s.insertText || s.label
+        }));
+
+        if (!options.length) return null;
+        return { from, options };
+      } catch {
+        return null;
+      }
+    };
+  }, [aiAutocompleteEnabled, content, file, projectRoot]);
+
   const cmExtensions = useMemo(() => [
     ...getExtensionsForFile(file),
-    flashLineField
-  ], [file]);
+    flashLineField,
+    autocompletion({
+      override: [aiCompletionSource],
+      activateOnTyping: aiAutocompleteEnabled
+    })
+  ], [aiAutocompleteEnabled, aiCompletionSource, file]);
   const rankedSuggestions = useMemo(() => {
     return [...suggestions].sort((a, b) => suggestionScore(b) - suggestionScore(a));
   }, [suggestions]);
@@ -594,6 +642,10 @@ export default function CodeViewer({
           <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <input type="checkbox" checked={autoCommit} onChange={() => setAutoCommit(v => !v)} />
             Auto-commit
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <input type="checkbox" checked={aiAutocompleteEnabled} onChange={() => setAiAutocompleteEnabled(v => !v)} />
+            Autocompletado IA
           </label>
         </div>
 

@@ -7,7 +7,7 @@ const { scanProject } = require('./parser/fileScanner');
 const { parseFile } = require('./parser/treeParser');
 const { buildIR } = require('./ir/irBuilder');
 const { resolveCallReferences } = require('./ir/crossFileResolver');
-const { analyzeFunction, refineCodeWithAI, refactorStructureWithAI, suggestCodeImprovements } = require('./ai/aiProvider');
+const { analyzeFunction, refineCodeWithAI, refactorStructureWithAI, suggestCodeImprovements, suggestInlineCompletions } = require('./ai/aiProvider');
 const { buildReactFlowGraph } = require('./graph/graphBuilder');
 const { appendLocalHistory, createBackup, restoreLatestBackup, runValidation, tryAutoCommit, rollbackWithGitCheckout } = require('./codegen/updateEngine');
 const cache = require('./ai/aiCache');
@@ -84,6 +84,31 @@ function buildSnippetAroundLine(content, line, radius = 25) {
     out.push(`${String(i).padStart(4, ' ')} | ${lines[i - 1] || ''}`);
   }
   return out.join('\n');
+}
+
+function buildSnippetAroundOffset(content, offset, radiusChars = 1200) {
+  const text = String(content || '');
+  const idx = Math.max(0, Math.min(Number(offset) || 0, text.length));
+  const start = Math.max(0, idx - radiusChars);
+  const end = Math.min(text.length, idx + radiusChars);
+  return text.slice(start, end);
+}
+
+function localCompletionFallback(language, prefix = '') {
+  const p = String(prefix || '').toLowerCase();
+  const byLang = {
+    javascript: ['const', 'let', 'function', 'return', 'if', 'for', 'await', 'try', 'catch'],
+    typescript: ['const', 'let', 'interface', 'type', 'function', 'return', 'if', 'for', 'await'],
+    python: ['def', 'return', 'if', 'for', 'while', 'try', 'except', 'import', 'from'],
+    rust: ['fn', 'let', 'mut', 'if', 'match', 'for', 'while', 'return', 'impl'],
+    php: ['function', 'return', 'if', 'foreach', 'while', 'try', 'catch', 'public', 'private']
+  };
+
+  const list = byLang[String(language || '').toLowerCase()] || ['if', 'for', 'return'];
+  return list
+    .filter(item => !p || item.toLowerCase().startsWith(p))
+    .slice(0, 6)
+    .map(item => ({ label: item, insertText: item, detail: 'Sugerencia local', type: 'keyword' }));
 }
 
 function simulateFlowPath(nodes, edges, startNodeId, maxSteps = 200, branchPreference = 'true') {
@@ -554,6 +579,49 @@ app.post('/ai/suggest', async (req, res) => {
     ];
 
     return res.json({ success: true, language, suggestions: fallback, fallback: true });
+  }
+});
+
+// POST /ai/completion - inline code completion candidates (AI with local fallback)
+app.post('/ai/completion', async (req, res) => {
+  const {
+    projectRoot,
+    filePath,
+    content,
+    cursorOffset = 0,
+    prefix = '',
+    maxItems = 6
+  } = req.body || {};
+
+  if (!projectRoot || !filePath || typeof content !== 'string') {
+    return res.status(400).json({ error: 'projectRoot, filePath and content are required' });
+  }
+
+  let resolved;
+  try {
+    resolved = resolveTargetPath(filePath, projectRoot);
+  } catch (e) {
+    return res.status(403).json({ error: e.message });
+  }
+
+  const language = detectLanguageFromFile(resolved.resolvedPath);
+  const codeSnippet = buildSnippetAroundOffset(content, cursorOffset, 1500);
+
+  try {
+    const suggestions = await suggestInlineCompletions({
+      language,
+      filePath: path.relative(resolved.rootPath || projectRoot, resolved.resolvedPath),
+      cursorOffset,
+      prefix,
+      codeSnippet
+    });
+
+    const trimmed = Array.isArray(suggestions) ? suggestions.slice(0, Math.max(1, Math.min(Number(maxItems) || 6, 10))) : [];
+    return res.json({ success: true, language, suggestions: trimmed, source: 'ai' });
+  } catch (e) {
+    logger.warn(`AI completion failed: ${e.message}`);
+    const fallback = localCompletionFallback(language, prefix).slice(0, Math.max(1, Math.min(Number(maxItems) || 6, 10)));
+    return res.json({ success: true, language, suggestions: fallback, source: 'fallback' });
   }
 });
 

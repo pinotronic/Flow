@@ -59,6 +59,25 @@ function buildSuggestPrompt(payload) {
   ].join('\n\n');
 }
 
+function buildCompletionPrompt(payload) {
+  const cursorOffset = Number(payload.cursorOffset) || 0;
+  const prefix = String(payload.prefix || '');
+  const snippet = String(payload.codeSnippet || '').split('\n').slice(0, 120).join('\n');
+
+  return [
+    'Return ONLY valid JSON with this shape:',
+    '{ "suggestions": [{ "label": "...", "insertText": "...", "detail": "...", "type": "keyword|function|variable|snippet" }] }',
+    'Generate up to 5 concise code completion candidates that continue naturally from the cursor context.',
+    'Prefer short, syntactically valid completions for the detected language.',
+    `Language: ${payload.language || 'unknown'}`,
+    `File: ${payload.filePath || ''}`,
+    `Cursor offset: ${cursorOffset}`,
+    `Typed prefix: ${prefix}`,
+    'Code context around cursor:',
+    snippet
+  ].join('\n\n');
+}
+
 async function callOllama(funcIR) {
   const payload = {
     model: config.ollamaModel,
@@ -207,6 +226,43 @@ async function callOpenAISuggest(payload) {
   return response.choices[0].message.content;
 }
 
+async function callOllamaCompletion(payload) {
+  const req = {
+    model: config.ollamaModel,
+    prompt: `${systemPrompt}\n\n${buildCompletionPrompt(payload)}`,
+    stream: false,
+    options: { temperature: 0.15 }
+  };
+
+  const res = await fetch(`${config.ollamaUrl}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    timeout: 60000
+  });
+
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
+  const data = await res.json();
+  return data.response;
+}
+
+async function callOpenAICompletion(payload) {
+  const { OpenAI } = require('openai');
+  const client = new OpenAI({ apiKey: config.openaiApiKey });
+
+  const response = await client.chat.completions.create({
+    model: config.openaiModel,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: buildCompletionPrompt(payload) }
+    ],
+    temperature: 0.15,
+    response_format: { type: 'json_object' }
+  });
+
+  return response.choices[0].message.content;
+}
+
 function extractJSON(text) {
   // Try direct parse first
   try {
@@ -346,6 +402,20 @@ function normalizeSuggestionsResponse(raw) {
   })).filter(s => s.instruction.length > 0);
 }
 
+function normalizeCompletionsResponse(raw) {
+  const parsed = extractJSON(raw);
+  const list = Array.isArray(parsed?.suggestions) ? parsed.suggestions : [];
+
+  return list.slice(0, 8).map((s) => ({
+    label: String(s.label || '').trim(),
+    insertText: String(s.insertText || s.label || '').trim(),
+    detail: String(s.detail || ''),
+    type: ['keyword', 'function', 'variable', 'snippet'].includes(String(s.type || '').toLowerCase())
+      ? String(s.type).toLowerCase()
+      : 'variable'
+  })).filter(item => item.label && item.insertText);
+}
+
 async function suggestCodeImprovements(payload) {
   let rawResponse;
   if (config.aiProvider === 'ollama') {
@@ -359,4 +429,23 @@ async function suggestCodeImprovements(payload) {
   return normalizeSuggestionsResponse(rawResponse);
 }
 
-module.exports = { analyzeFunction, refineCodeWithAI, refactorStructureWithAI, suggestCodeImprovements };
+async function suggestInlineCompletions(payload) {
+  let rawResponse;
+  if (config.aiProvider === 'ollama') {
+    rawResponse = await callOllamaCompletion(payload);
+  } else if (config.aiProvider === 'openai') {
+    rawResponse = await callOpenAICompletion(payload);
+  } else {
+    throw new Error(`Unknown AI provider: ${config.aiProvider}`);
+  }
+
+  return normalizeCompletionsResponse(rawResponse);
+}
+
+module.exports = {
+  analyzeFunction,
+  refineCodeWithAI,
+  refactorStructureWithAI,
+  suggestCodeImprovements,
+  suggestInlineCompletions
+};

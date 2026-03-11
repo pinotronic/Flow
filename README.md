@@ -78,11 +78,16 @@ Se anadieron mejoras para proyectos PHP antiguos:
 
 - El panel derecho usa editor en vivo (CodeMirror).
 - La sincronizacion editor -> grafo usa `POST /sync-code` con debounce de `500ms`.
+- Incluye autocompletado local y autocompletado IA opcional (`Autocompletado IA`).
 - Guardado por `POST /update-code` con soporte para:
   - refino con IA
   - backup automatico (`.mapper_backups`)
   - historial local (`.codeviz-history`)
   - rollback con `POST /rollback`
+
+Endpoint de autocompletado:
+
+- `POST /api/ai/completion`
 
 ### Fase 1: Sugerencias IA por Nodo
 
