@@ -1,74 +1,138 @@
 # Code Flow Visualizer
 
-Sistema de observabilidad de código con análisis de IA.
+Herramienta para analizar y visualizar flujo de codigo con soporte opcional de IA.
 
-## Setup
+## Requisitos
 
-Quick start (Windows, one command):
-`powershell -ExecutionPolicy Bypass -File .\run-app.ps1`
+- Node.js 18+
+- npm
+- (Opcional) Ollama si quieres enriquecimiento con IA local
 
-If you have PowerShell 7 installed, this also works:
-`pwsh -ExecutionPolicy Bypass -File .\run-app.ps1`
+## Inicio Rapido (Windows)
 
-Batch launcher (double-click or cmd.exe):
-`run-app.bat`
-1. Install dependencies:
-   cd backend && npm install
-   cd ../frontend && npm install
+Puedes iniciar todo con un solo comando:
 
-2. (Optional) Start Ollama with qwen2.5:4b:
-   ollama run qwen2.5:4b
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run-app.ps1
+```
 
-3. Start backend:
-   cd backend && npm run dev
+Si tienes PowerShell 7:
 
-4. Start frontend:
-   cd frontend && npm run dev
+```powershell
+pwsh -ExecutionPolicy Bypass -File .\run-app.ps1
+```
 
-5. Open http://localhost:3000
+Tambien puedes usar el launcher por lote:
 
-## Usage
+```bat
+run-app.bat
+```
 
-- Click "Open Project" and enter an absolute path to any JS/TS/Python/Rust/PHP project
-- The system scans, parses, builds IR, optionally enriches with AI, and renders the flow graph
-- Click any node to see the source code
-- Search functions in the sidebar
+## Instalacion Manual
 
-## Reverse Editing and Sync
+1. Instala dependencias:
 
-- The right panel is now a live editor (CodeMirror) instead of read-only text.
-- Editor-to-graph sync is debounced by `500ms` via `POST /sync-code`.
-- Save uses `POST /update-code` and supports:
-   - LLM refiner mode (merge original code + graph JSON + change instructions)
-   - Automatic shadow backup before overwrite (`.mapper_backups`)
-   - Validation gate before persisting:
-      - Rust: `cargo check`
-      - TypeScript/JavaScript: `tsc --noEmit`
-      - C#: `dotnet build`
-      - Python: `python -m py_compile`
-   - Local history (`.codeviz-history`) and optional auto-commit
-- Validation errors are reflected in the graph by marking affected nodes in red.
+```powershell
+npm run install:all
+```
 
-## Pre-Commit Visual Validator
+1. Inicia backend y frontend juntos:
 
-- Save flow now follows three acceptance steps:
-   - Capture: frontend sends graph/code changes.
-   - Generate: backend produces new code in a temporary `.temp` file.
-   - Validate: backend validates generated code and only then persists to the original file.
-- If validation fails, backend aborts the write, reports compiler output to UI, and preserves original code.
-- UI additions:
-   - Top status chip with `✓` (valid) or `✗` (validation error).
-   - Collapsible validation terminal at the bottom showing compiler/linter output.
-   - `Deshacer` button in editor panel that restores latest backup from `.mapper_backups` via `POST /rollback`.
+```powershell
+npm run dev
+```
 
-## Structural Editing (Phase 2)
+1. Abre la aplicacion en:
 
-- Canvas structural events are tracked: `onNodesDelete`, `onEdgesDelete`, `onConnect`.
-- Structural saves run a Dry Run first and show a diff preview modal before writing files.
-- Orphaned (unreachable) nodes are ghosted/gray when links are removed.
-- New connections are validated for potential cycles and simple type mismatches.
-- Structural AI refactor uses `prompts/structural_refactor_prompt.md` and receives original code + updated graph + structural ops.
+```text
+http://localhost:3000
+```
 
-## Config
+## Uso
 
-Edit config/config.json to change AI provider, model, or supported languages.
+1. Haz clic en `Open Project`.
+2. Ingresa la ruta absoluta del proyecto que quieres analizar.
+3. El sistema escanea archivos, parsea funciones, construye IR y renderiza el grafo.
+4. Selecciona nodos para ver el codigo y usa la barra lateral para buscar funciones.
+
+## Lenguajes Soportados
+
+- JavaScript (`.js`, `.jsx`)
+- TypeScript (`.ts`, `.tsx`)
+- Python (`.py`)
+- Rust (`.rs`)
+- PHP (`.php`)
+
+### Soporte PHP Legado
+
+Se anadieron mejoras para proyectos PHP antiguos:
+
+- Escaneo de extensiones: `.php`, `.inc`, `.phtml`
+- Normalizacion de `.inc` y `.phtml` para parsearse como PHP
+- Deteccion de funciones compatible con patrones de PHP 5, por ejemplo:
+  - `function nombre(...)`
+  - `function &nombre(...)`
+  - combinaciones con `public/private/protected/static/abstract/final`
+
+## Edicion y Sincronizacion
+
+- El panel derecho usa editor en vivo (CodeMirror).
+- La sincronizacion editor -> grafo usa `POST /sync-code` con debounce de `500ms`.
+- Guardado por `POST /update-code` con soporte para:
+  - refino con IA
+  - backup automatico (`.mapper_backups`)
+  - historial local (`.codeviz-history`)
+  - rollback con `POST /rollback`
+
+## Validacion Antes de Guardar
+
+El flujo de guardado sigue este orden:
+
+1. Captura cambios de codigo/grafo.
+2. Genera una version temporal.
+3. Valida antes de persistir.
+
+Si la validacion falla, no se sobreescribe el archivo original y se muestra el error en UI.
+
+Validaciones disponibles:
+
+- Rust: `cargo check`
+- TypeScript/JavaScript: `tsc --noEmit`
+- C#: `dotnet build`
+- Python: `python -m py_compile`
+- PHP: `php -l`
+
+Nota: para validar cada lenguaje, el ejecutable correspondiente debe estar disponible en `PATH`.
+
+## Configuracion
+
+Archivo principal:
+
+```text
+config/config.json
+```
+
+Puedes ajustar:
+
+- proveedor de IA
+- modelo
+- lenguajes habilitados
+- tamano maximo de archivo
+- directorios ignorados
+
+## Scripts Principales
+
+En la raiz del proyecto:
+
+- `npm run install:all`: instala backend y frontend
+- `npm run dev`: inicia backend + frontend con `concurrently`
+- `npm run backend`: inicia solo backend
+- `npm run frontend`: inicia solo frontend
+- `npm --prefix backend test`: ejecuta pruebas backend
+
+## Estructura General
+
+- `backend/`: escaneo, parseo, IR, grafo, endpoints
+- `frontend/`: UI React + Vite + React Flow
+- `config/`: configuracion global
+- `prompts/`: prompts para funciones de IA

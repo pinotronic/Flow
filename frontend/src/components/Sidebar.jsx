@@ -18,7 +18,7 @@ export default function Sidebar({ stats, functions, onFunctionSelect, onAnalyze,
         <h1 style={{ fontSize: '16px', fontWeight: 'bold', color: '#fff', marginBottom: '4px' }}>
           Code Flow
         </h1>
-        <p style={{ fontSize: '11px', color: '#555' }}>Observability System</p>
+        <p style={{ fontSize: '11px', color: '#555' }}>Sistema de observabilidad</p>
       </div>
 
       <div>
@@ -31,23 +31,23 @@ export default function Sidebar({ stats, functions, onFunctionSelect, onAnalyze,
             cursor: loading ? 'not-allowed' : 'pointer', fontWeight: 'bold', fontSize: '13px'
           }}
         >
-          {loading ? 'Analyzing...' : 'Open Project'}
+          {loading ? 'Analizando...' : 'Abrir Proyecto'}
         </button>
         <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px', cursor: 'pointer', fontSize: '12px', color: '#888' }}>
           <input type="checkbox" checked={useAI} onChange={onToggleAI} style={{ cursor: 'pointer' }} />
-          Use AI enrichment
+          Usar enriquecimiento con IA
         </label>
       </div>
 
       {stats && (
         <div style={{ background: '#1a1a1a', borderRadius: '8px', padding: '12px' }}>
-          <div style={{ fontSize: '11px', color: '#555', marginBottom: '8px', textTransform: 'uppercase' }}>Stats</div>
+          <div style={{ fontSize: '11px', color: '#555', marginBottom: '8px', textTransform: 'uppercase' }}>Estadisticas</div>
           {[
-            ['Files', stats.files],
-            ['Functions', stats.functions],
-            ['Nodes', stats.nodes],
-            ['Edges', stats.edges],
-            ['AI enriched', stats.aiEnriched]
+            ['Archivos', stats.files],
+            ['Funciones', stats.functions],
+            ['Nodos', stats.nodes],
+            ['Conexiones', stats.edges],
+            ['Con IA', stats.aiEnriched]
           ].map(([k, v]) => (
             <div key={k} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', padding: '2px 0' }}>
               <span style={{ color: '#666' }}>{k}</span>
@@ -81,7 +81,7 @@ export default function Sidebar({ stats, functions, onFunctionSelect, onAnalyze,
       )}
 
       <div>
-        <div style={{ fontSize: '10px', color: '#333', marginBottom: '6px', textTransform: 'uppercase' }}>Legend</div>
+        <div style={{ fontSize: '10px', color: '#333', marginBottom: '6px', textTransform: 'uppercase' }}>Leyenda</div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
           {Object.entries(typeColors).map(([type, color]) => (
             <div key={type} style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10px', color: '#555' }}>

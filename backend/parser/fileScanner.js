@@ -6,7 +6,7 @@ const logger = require('../utils/logger');
 function scanProject(projectPath) {
   const files = [];
   const ignoreDirs = new Set(config.ignoreDirs);
-  const allowedExts = new Set(config.languages.map(l => '.' + l).concat(['.tsx', '.jsx']));
+  const allowedExts = new Set(config.languages.map(l => '.' + l).concat(['.tsx', '.jsx', '.inc', '.phtml']));
 
   function addFile(fullPath, rootPath) {
     const ext = path.extname(fullPath).toLowerCase();
@@ -21,8 +21,9 @@ function scanProject(projectPath) {
     files.push({
       path: fullPath,
       relativePath: path.relative(rootPath, fullPath),
-      ext: ext.slice(1),
-      size: stat.size
+      ext: ext === '.inc' || ext === '.phtml' ? 'php' : ext.slice(1),
+      size: stat.size,
+      mtimeMs: stat.mtimeMs
     });
   }
 

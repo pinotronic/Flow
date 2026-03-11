@@ -208,7 +208,7 @@ function AppInner() {
   }, [decorateWithValidation, getStableNodeKey, setEdges, setNodes, validationErrors, validationFile]);
 
   const analyzeProject = useCallback(async () => {
-    const projectPath = prompt('Enter absolute path to project folder:');
+    const projectPath = prompt('Ingresa la ruta absoluta de la carpeta del proyecto:');
     if (!projectPath) return;
 
     setLoading(true);
@@ -371,7 +371,7 @@ function AppInner() {
     const candidateEdges = [...edges, nextEdgeCandidate];
     const hasCycle = edgeCreatesCycle(connection.source, connection.target, candidateEdges);
     if (hasCycle) {
-      setError('Warning: this connection creates a potential unintended cycle.');
+      setError('Advertencia: esta conexion crea un ciclo potencial no deseado.');
       setStructuralChanges(prev => ([
         ...prev,
         {
@@ -421,7 +421,7 @@ function AppInner() {
     ]));
 
     if (isTypeInvalid) {
-      setError(`Type warning: cannot safely connect ${sourceType} -> ${targetType}`);
+      setError(`Advertencia de tipo: no se puede conectar de forma segura ${sourceType} -> ${targetType}`);
     }
 
     setSyncSignal(v => v + 1);
@@ -483,8 +483,8 @@ function AppInner() {
             zIndex: 5
           }}>
             <div style={{ fontSize: '40px', marginBottom: '10px', color: '#60a5fa' }}>&#x2B21;</div>
-            <div style={{ fontSize: '20px', fontWeight: 'bold', marginBottom: '6px', color: '#f8fafc' }}>No project loaded</div>
-            <div style={{ fontSize: '13px', color: '#cbd5e1', marginBottom: '12px' }}>Click "Open Project" in the left panel to analyze a codebase</div>
+            <div style={{ fontSize: '20px', fontWeight: 'bold', marginBottom: '6px', color: '#f8fafc' }}>No hay proyecto cargado</div>
+            <div style={{ fontSize: '13px', color: '#cbd5e1', marginBottom: '12px' }}>Haz clic en "Abrir Proyecto" en el panel izquierdo para analizar tu codigo</div>
             <button
               type="button"
               onClick={analyzeProject}
@@ -499,7 +499,7 @@ function AppInner() {
                 cursor: 'pointer'
               }}
             >
-              Open Project
+              Abrir Proyecto
             </button>
           </div>
         )}

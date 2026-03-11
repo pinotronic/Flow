@@ -147,7 +147,8 @@ function parseRustFile(fileInfo) {
 
 function extractPhpFunctions(code) {
   const fns = [];
-  const fnRegex = /^\s*(?:(?:public|private|protected)\s+)?(?:static\s+)?function\s+([A-Za-z_]\w*)\s*\(/gm;
+  // Support legacy PHP 5 patterns like "function &name(...)" and mixed modifiers.
+  const fnRegex = /^\s*(?:(?:abstract|final|public|private|protected|static)\s+)*function\s*&?\s*([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\(/gim;
   let match;
 
   while ((match = fnRegex.exec(code)) !== null) {

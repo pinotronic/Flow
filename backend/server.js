@@ -16,6 +16,12 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
+const parseCache = new Map();
+
+function buildParseCacheKey(fileInfo) {
+  return [fileInfo.path, fileInfo.ext, fileInfo.size, Math.floor(fileInfo.mtimeMs || 0)].join('|');
+}
+
 function resolveTargetPath(requestedPath, root) {
   const rootPath = root ? path.resolve(String(root)) : null;
   const isAbsolute = path.isAbsolute(String(requestedPath));
@@ -42,7 +48,7 @@ function detectLanguageFromFile(filePath) {
   if (ext === '.ts' || ext === '.tsx') return 'typescript';
   if (ext === '.js' || ext === '.jsx') return 'javascript';
   if (ext === '.py') return 'python';
-  if (ext === '.php') return 'php';
+  if (ext === '.php' || ext === '.inc' || ext === '.phtml') return 'php';
   return 'unknown';
 }
 
@@ -67,7 +73,8 @@ function buildSimpleDiff(beforeContent, afterContent) {
 }
 
 async function buildGraphForFile(absoluteFilePath, projectRoot, useAI = false, options = {}) {
-  const ext = options.ext || path.extname(absoluteFilePath).slice(1).toLowerCase();
+  const rawExt = options.ext || path.extname(absoluteFilePath).slice(1).toLowerCase();
+  const ext = rawExt === 'inc' || rawExt === 'phtml' ? 'php' : rawExt;
   const relativePath = options.relativePath || (projectRoot
     ? path.relative(projectRoot, absoluteFilePath)
     : absoluteFilePath);
@@ -148,14 +155,30 @@ app.post('/analyze', async (req, res) => {
 
     // Step 2: Parse
     logger.info(`Parsing ${files.length} files...`);
+    let cacheHits = 0;
     const parsed = files.map(f => {
+      const cacheKey = buildParseCacheKey(f);
+      const cached = parseCache.get(cacheKey);
+      if (cached) {
+        cacheHits += 1;
+        return cached;
+      }
+
       try {
-        return parseFile(f);
+        const parsedFile = parseFile(f);
+        if (parsedFile) {
+          parseCache.set(cacheKey, parsedFile);
+        }
+        return parsedFile;
       } catch (e) {
         logger.warn(`Parse error: ${f.path} - ${e.message}`);
         return null;
       }
     }).filter(Boolean);
+
+    if (cacheHits > 0) {
+      logger.info(`Parse cache hits: ${cacheHits}/${files.length}`);
+    }
 
     // Step 3: Build IR
     let ir = buildIR(parsed);

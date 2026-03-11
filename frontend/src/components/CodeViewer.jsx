@@ -209,7 +209,7 @@ export default function CodeViewer({
 
         const previewData = await previewRes.json();
         if (!previewRes.ok || !previewData.success) {
-          throw new Error(previewData.error || 'Dry run failed');
+          throw new Error(previewData.error || 'El preanalisis (dry run) fallo');
         }
 
         setPreviewCode(previewData.code || '');
@@ -379,7 +379,7 @@ export default function CodeViewer({
     }}>
       <div style={{ padding: '12px 16px', borderBottom: '1px solid #222', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div>
-          <div style={{ fontSize: '12px', color: '#22d3ee', fontWeight: 'bold' }}>Live Editor</div>
+          <div style={{ fontSize: '12px', color: '#22d3ee', fontWeight: 'bold' }}>Editor en vivo</div>
           <div style={{ fontSize: '11px', color: '#94a3b8', fontFamily: 'monospace' }}>
             {file ? file.split('/').slice(-2).join('/') : '-'}{line ? `:${line}` : ''}
           </div>
@@ -410,7 +410,7 @@ export default function CodeViewer({
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', fontSize: '11px', color: '#94a3b8' }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <input type="checkbox" checked={useAIRefiner} onChange={() => setUseAIRefiner(v => !v)} />
-            LLM refiner
+            Refinador LLM
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <input type="checkbox" checked={autoCommit} onChange={() => setAutoCommit(v => !v)} />
@@ -457,16 +457,17 @@ export default function CodeViewer({
         </div>
         {hasStructuralChanges && (
           <div style={{ fontSize: '11px', color: '#facc15' }}>
-            Structural edits queued: {structuralChanges.length}. Save triggers Dry Run + Diff.
+            Ediciones estructurales en cola: {structuralChanges.length}. Guardar ejecuta preanalisis y diff.
           </div>
         )}
       </div>
 
-      <div style={{ flex: 1, overflow: 'hidden' }}>
-        {loading && <div style={{ padding: '16px', color: '#64748b' }}>Loading...</div>}
+      <div className="code-editor-container">
+        {loading && <div style={{ padding: '16px', color: '#64748b' }}>Cargando...</div>}
         {error && <div style={{ padding: '10px 16px', color: '#ef4444', fontSize: '12px' }}>{error}</div>}
         {!loading && (
           <CodeMirror
+            className="code-editor"
             value={content}
             height="100%"
             theme={oneDark}
@@ -496,7 +497,7 @@ export default function CodeViewer({
           gridTemplateRows: 'auto 1fr auto'
         }}>
           <div style={{ padding: '10px 12px', borderBottom: '1px solid #1e293b', color: '#e2e8f0', fontSize: '13px', fontWeight: 700 }}>
-            Dry Run Diff Preview
+            Vista previa de diff (preanalisis)
           </div>
           <div style={{ padding: '10px', overflow: 'auto', fontFamily: 'monospace', fontSize: '11px', color: '#cbd5e1', whiteSpace: 'pre' }}>
             {previewDiff || '(No diff)'}
@@ -515,7 +516,7 @@ export default function CodeViewer({
                 cursor: 'pointer'
               }}
             >
-              Cancel
+              Cancelar
             </button>
             <button
               type="button"
@@ -529,7 +530,7 @@ export default function CodeViewer({
                 cursor: 'pointer'
               }}
             >
-              Apply Structural Refactor
+              Aplicar refactor estructural
             </button>
           </div>
         </div>

@@ -36,6 +36,25 @@
   border-left: 3px solid rgba(56, 189, 248, 0.85);
 }
 
+.code-editor-container {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.code-editor-container .cm-editor,
+.code-editor-container .cm-theme {
+  height: 100% !important;
+}
+
+.code-editor-container .cm-scroller {
+  overflow: auto !important;
+}
+
+.code-editor-container .cm-content {
+  min-height: 100%;
+}
+
 @keyframes codeviz-line-flash {
   0% {
     background: linear-gradient(90deg, rgba(34, 211, 238, 0.7), rgba(34, 211, 238, 0.24));

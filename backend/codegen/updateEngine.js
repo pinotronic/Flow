@@ -44,12 +44,41 @@ function runCommand(command, cwd, timeout = 120000) {
     exec(command, { cwd, timeout, windowsHide: true }, (error, stdout, stderr) => {
       resolve({
         ok: !error,
-        code: error && Number.isInteger(error.code) ? error.code : 0,
+        code: error && Number.isInteger(error.code) ? error.code : (error ? 1 : 0),
+        errorCode: error && typeof error.code === 'string' ? error.code : '',
+        errorMessage: error && error.message ? error.message : '',
         stdout: stdout || '',
         stderr: stderr || ''
       });
     });
   });
+}
+
+function missingToolResult(command, toolName) {
+  const message = `Herramienta no encontrada: ${toolName}. Instalala y asegurate de que este disponible en PATH.`;
+  return {
+    ok: false,
+    skipped: false,
+    command,
+    exitCode: 127,
+    stdout: '',
+    stderr: message,
+    output: message,
+    errors: []
+  };
+}
+
+function isMissingCommand(result, toolName) {
+  const out = `${result.stderr || ''}\n${result.stdout || ''}`.toLowerCase();
+  const tool = String(toolName || '').toLowerCase();
+  return (
+    result.errorCode === 'ENOENT' ||
+    out.includes('is not recognized as an internal or external command') ||
+    out.includes('no se reconoce como un comando interno o externo') ||
+    out.includes('command not found') ||
+    out.includes(`'${tool}' is not recognized`) ||
+    out.includes(`"${tool}" no se reconoce`)
+  );
 }
 
 function parseValidationErrors(output, targetFile) {
@@ -98,6 +127,9 @@ async function runValidation(targetFilePath, projectRoot) {
     if (!manifest) return { ok: true, skipped: true, reason: 'Cargo.toml not found' };
 
     const result = await runCommand(`cargo check --manifest-path "${manifest}"`, projectRoot || path.dirname(manifest));
+    if (isMissingCommand(result, 'cargo')) {
+      return missingToolResult('cargo check', 'cargo');
+    }
     if (result.ok) {
       return {
         ok: true,
@@ -128,6 +160,9 @@ async function runValidation(targetFilePath, projectRoot) {
     if (!tsconfig) return { ok: true, skipped: true, reason: 'tsconfig.json not found' };
 
     const result = await runCommand(`npx tsc --noEmit -p "${tsconfig}"`, projectRoot || path.dirname(tsconfig));
+    if (isMissingCommand(result, 'npx') || isMissingCommand(result, 'tsc')) {
+      return missingToolResult('tsc --noEmit', 'npx/tsc');
+    }
     if (result.ok) {
       return {
         ok: true,
@@ -161,6 +196,9 @@ async function runValidation(targetFilePath, projectRoot) {
     if (!target) return { ok: true, skipped: true, reason: 'No .sln/.csproj found' };
 
     const result = await runCommand(`dotnet build "${target}" -nologo`, projectRoot || path.dirname(target));
+    if (isMissingCommand(result, 'dotnet')) {
+      return missingToolResult('dotnet build', 'dotnet');
+    }
     if (result.ok) {
       return {
         ok: true,
@@ -188,6 +226,9 @@ async function runValidation(targetFilePath, projectRoot) {
 
   if (ext === '.py') {
     const result = await runCommand(`python -m py_compile "${targetFilePath}"`, projectRoot || fileDir);
+    if (isMissingCommand(result, 'python')) {
+      return missingToolResult('python -m py_compile', 'python');
+    }
     if (result.ok) {
       return {
         ok: true,
@@ -205,6 +246,36 @@ async function runValidation(targetFilePath, projectRoot) {
       ok: false,
       skipped: false,
       command: 'python -m py_compile',
+      exitCode: result.code,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      output,
+      errors: []
+    };
+  }
+
+  if (ext === '.php' || ext === '.inc' || ext === '.phtml') {
+    const result = await runCommand(`php -l "${targetFilePath}"`, projectRoot || fileDir);
+    if (isMissingCommand(result, 'php')) {
+      return missingToolResult('php -l', 'php');
+    }
+    if (result.ok) {
+      return {
+        ok: true,
+        skipped: false,
+        command: 'php -l',
+        exitCode: result.code,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        output: `${result.stdout}\n${result.stderr}`.trim()
+      };
+    }
+
+    const output = `${result.stdout}\n${result.stderr}`;
+    return {
+      ok: false,
+      skipped: false,
+      command: 'php -l',
       exitCode: result.code,
       stdout: result.stdout,
       stderr: result.stderr,

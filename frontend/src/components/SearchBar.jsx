@@ -15,7 +15,7 @@ export default function SearchBar({ functions, onSelect }) {
     <div style={{ position: 'relative', width: '100%' }}>
       <input
         type="text"
-        placeholder="Search function..."
+        placeholder="Buscar funcion..."
         value={query}
         onChange={e => { setQuery(e.target.value); setOpen(true); }}
         onBlur={() => setTimeout(() => setOpen(false), 200)}
